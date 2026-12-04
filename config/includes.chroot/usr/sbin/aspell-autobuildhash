@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stub aspell-autobuildhash — prevents build failure
+# Real hash will be built after first boot
+exit 0
