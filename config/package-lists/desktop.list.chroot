@@ -20,11 +20,7 @@ calamares
 calamares-settings-debian
 
 # Core apps
-dictionaries-common
 firefox-esr
-libreoffice-writer
-libreoffice-calc
-libreoffice-impress
 evince
 file-roller
 thunar-archive-plugin
