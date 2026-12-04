@@ -1,5 +1,4 @@
 # Block packages that cause dictionaries-common/aspell build failure
-# These can be installed manually after first boot if needed
-Package: aspell-en aspell dictionaries-common
+Package: aspell-en aspell dictionaries-common libenchant-2-2 gspell
 Pin: release a=trixie
 Pin-Priority: -1
