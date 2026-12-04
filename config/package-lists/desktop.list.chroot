@@ -11,8 +11,7 @@ arc-theme
 papirus-icon-theme
 fonts-noto
 fonts-noto-color-emoji
-plymouth
-plymouth-themes
+fonts-liberation
 linux-image-amd64
 shim-signed
 grub-efi-amd64-signed
@@ -20,24 +19,18 @@ mokutil
 calamares
 calamares-settings-debian
 
-# Browser, office, media, and files
+# Core apps
 firefox-esr
 libreoffice-writer
 libreoffice-calc
 libreoffice-impress
-vlc
 evince
 file-roller
 thunar-archive-plugin
 mousepad
 ristretto
-thunderbird
-simple-scan
-gnome-calculator
-hunspell-en-us
-libreoffice-style-breeze
 
-# Software center and sandboxed applications
+# Software center
 gnome-software
 gnome-software-plugin-deb
 gnome-software-plugin-flatpak
@@ -65,18 +58,12 @@ system-config-printer
 pavucontrol
 gnome-firmware
 power-profiles-daemon
-thermald
 fprintd
 libpam-fprintd
-bolt
-iio-sensor-proxy
-switcheroo-control
-mesa-utils
 mesa-vulkan-drivers
-vulkan-tools
-intel-media-va-driver
 mesa-va-drivers
 mesa-vdpau-drivers
+vulkan-tools
 
 # Recovery and administration
 gparted
@@ -88,7 +75,6 @@ smartmontools
 testdisk
 timeshift
 deja-dup
-keepassxc-full
 gufw
 sudo
 curl
@@ -107,161 +93,77 @@ libpam-pwquality
 auditd
 zram-tools
 zenity
-inxi
 pciutils
 usbutils
 lshw
 
-# Windows applications and gaming
-wine
-wine64
-winetricks
-lutris
+# Gaming essentials
 gamemode
 mangohud
+libgamemode0
+libgamemodeauto0
+dxvk-wine64
 
-# Security toolkit — reconnaissance
+# Download managers
+aria2
+axel
+
+# Security toolkit — essential
 nmap
 masscan
-arp-scan
 bind9-dnsutils
 whois
 hping3
-
-# Security toolkit — web testing
 sqlmap
 nikto
 gobuster
 wfuzz
 dirb
-
-# Security toolkit — wireless
 aircrack-ng
-reaver
 macchanger
-
-# Security toolkit — password attacks
 john
-john-data
-hashcat
 hydra
 crunch
-cewl
-
-# Security toolkit — forensics
 sleuthkit
-autopsy
 foremost
 binwalk
-scalpel
-
-# Security toolkit — reverse engineering
 gdb
 strace
 ltrace
 checksec
-
-# Security toolkit — network analysis
 wireshark
 tcpdump
 socat
 netcat-openbsd
 proxychains4
-dsniff
 ettercap-text-only
 bettercap
-
-# Security toolkit — anonymity
 tor
-torbrowser-launcher
 
-# Development & scripting
+# Development
 build-essential
 python3-pip
 python3-venv
-ruby
-perl
-nodejs
 tmux
 vim
 
-# Gaming — performance
-libvulkan1
-gamemode-daemon
-
-# Gaming — drivers & compatibility
-dxvk-wine64
-libgamemode0
-libgamemodeauto0
-
-# Fastest download managers
-aria2
-axel
-uget
-
-# Fastest browsers
-chromium
-
-# Network speed
-resolvconf
-ethtool
-net-tools
-
-# Premium tools — image & graphics
-gimp
-inkscape
-shotwell
-darktable
-
-# Premium tools — audio & video
-audacity
-obs-studio
-handbrake
-
-# Premium tools — productivity
-libreoffice
-gnome-calendar
-gnote
-
-# Premium tools — archive & compression
-p7zip-full
-p7zip-rar
-unrar
-zip
-unzip
-
-# Premium tools — system utilities
-flameshot
+# System utilities
 htop
 iotop
 ncdu
-gnome-system-monitor
-baobab
-
-# Premium tools — media
-clementine
-strawberry
-transmission-gtk
-cheese
-guvcview
-
-# Premium tools — fonts & theming
-fonts-liberation
-fonts-dejavu
-
-# Premium tools — clipboard & productivity
-clipit
-xdotool
 scrot
+xdotool
 imagemagick
 tesseract-ocr
 tesseract-ocr-eng
-
-# Voice & visual
 espeak-ng
 alsa-utils
 python3-pil
+clipit
+flameshot
+baobab
+gnome-calculator
 
-# Premium tools — PDF & documents
-okular
-xournalpp
+# Network speed
+ethtool
+net-tools

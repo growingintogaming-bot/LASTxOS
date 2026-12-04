@@ -48,11 +48,8 @@ class ProjectTests(unittest.TestCase):
             "gnome-software-plugin-flatpak",
             "flatpak",
             "deja-dup",
-            "keepassxc-full",
-            "wine64",
-            "lutris",
-            "gamemode",
-            "mangohud",
+            "firefox-esr",
+            "libreoffice-writer",
             "fprintd",
             "gnome-firmware",
             "mesa-vulkan-drivers",
@@ -65,8 +62,9 @@ class ProjectTests(unittest.TestCase):
             "nmap",
             "wireshark",
             "john",
-            "hashcat",
-            "sqlmap",
+            "gamemode",
+            "mangohud",
+            "aria2",
         }
         self.assertEqual(set(), required - installed)
         self.assertEqual(
@@ -394,11 +392,10 @@ class ProjectTests(unittest.TestCase):
     def test_premium_packages_installed(self):
         installed = set(packages())
         premium = {
-            "aria2", "chromium", "gimp", "inkscape", "audacity", "obs-studio",
-            "handbrake", "gnote", "okular", "xournalpp", "clipit", "flameshot",
-            "htop", "ncdu", "baobab", "clementine", "transmission-gtk",
-            "p7zip-full", "imagemagick", "scrot", "gamemode", "mangohud",
-            "lutris", "dxvk-wine64", "gamescope" if False else "vulkan-tools",
+            "aria2", "firefox-esr", "libreoffice-writer", "libreoffice-calc",
+            "espeak-ng", "tesseract-ocr", "imagemagick", "scrot", "xdotool",
+            "flameshot", "htop", "ncdu", "baobab", "clipit",
+            "gamemode", "mangohud", "dxvk-wine64", "vulkan-tools",
         }
         self.assertEqual(set(), premium - installed)
 
