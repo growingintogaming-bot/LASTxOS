@@ -1,4 +1,3 @@
-// Replace broken aspell-autobuildhash before dpkg configures any package
 DPkg::Pre-Install-Pkgs {
-  "if [ -f /usr/sbin/aspell-autobuildhash ] && ! grep -q 'exit 0' /usr/sbin/aspell-autobuildhash; then printf '#!/bin/sh\\nexit 0\\n' > /usr/sbin/aspell-autobuildhash && chmod +x /usr/sbin/aspell-autobuildhash; fi";
+  "echo '#!/bin/sh' > /usr/sbin/aspell-autobuildhash && echo 'exit 0' >> /usr/sbin/aspell-autobuildhash && chmod +x /usr/sbin/aspell-autobuildhash || true";
 };
