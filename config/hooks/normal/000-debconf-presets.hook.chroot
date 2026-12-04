@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+# Pre-configure debconf answers before packages install
+# This runs BEFORE chroot packages are configured
+echo "dictionaries-common dictionaries-common/default-boolean boolean true" | debconf-set-selections 2>/dev/null || true
+echo "dictionaries-common dictionaries-common/default-showboolean boolean false" | debconf-set-selections 2>/dev/null || true
+echo "dictionaries-common dictionaries-common/default-ignore boolean true" | debconf-set-selections 2>/dev/null || true
+
+# Also set for the chroot
+for dir in /var/lib/dpkg /var/cache/debconf; do
+    if [ -d "$dir" ]; then
+        echo "dictionaries-common dictionaries-common/default-boolean boolean true" | debconf-set-selections --root "$dir" 2>/dev/null || true
+    fi
+done
+
+exit 0
