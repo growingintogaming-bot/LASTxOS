@@ -16,7 +16,7 @@ lb config noauto \
     --security true \
     --updates true \
     --apt-recommends true \
-    --apt-options "--force-yes -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold" \
+    --apt-options "-y --allow-change-held-packages -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold" \
     --debconf-frontend noninteractive \
     --debconf-priority critical \
     --memtest none \
