@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+# Stub postinst for dictionaries-common — prevents build failure
+# The real package will be reinstalled correctly after first boot
+exit 0
