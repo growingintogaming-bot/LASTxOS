@@ -1,4 +1,5 @@
 # Block packages that cause dictionaries-common/aspell build failure
-Package: aspell-en aspell dictionaries-common libenchant-2-2 gspell
-Pin: release a=trixie
+# libenchant-2-2 -> gspell -> aspell -> dictionaries-common -> broken trigger
+Package: aspell-en aspell dictionaries-common libenchant-2-2 gspell libenchant-2-2
+Pin: release *
 Pin-Priority: -1
