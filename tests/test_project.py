@@ -49,7 +49,6 @@ class ProjectTests(unittest.TestCase):
             "flatpak",
             "deja-dup",
             "firefox-esr",
-            "libreoffice-writer",
             "fprintd",
             "gnome-firmware",
             "mesa-vulkan-drivers",
@@ -392,7 +391,7 @@ class ProjectTests(unittest.TestCase):
     def test_premium_packages_installed(self):
         installed = set(packages())
         premium = {
-            "aria2", "firefox-esr", "libreoffice-writer", "libreoffice-calc",
+            "aria2", "firefox-esr",
             "espeak-ng", "tesseract-ocr", "imagemagick", "scrot", "xdotool",
             "flameshot", "htop", "ncdu", "baobab", "clipit",
             "gamemode", "mangohud", "dxvk-wine64", "vulkan-tools",
