@@ -1,15 +1,33 @@
 #!/bin/sh
 set -eu
 
-if [ -d /etc/calamares/branding/debian ]; then
-    cp -a /etc/calamares/branding/debian /etc/calamares/branding/lastxos
-    cp /usr/share/lastxos/calamares/branding.desc /etc/calamares/branding/lastxos/branding.desc
-    cp /usr/share/pixmaps/lastxos-logo.svg /etc/calamares/branding/lastxos/lastxos-logo.svg
-    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/slide1.png
-    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/welcome.png
-    sed -i 's/^branding: .*/branding: lastxos/' /etc/calamares/settings.conf
+# Pre-configure packages that need debconf answers
+echo "dictionaries-common dictionaries-common/default-boolean boolean true" | debconf-set-selections 2>/dev/null || true
+echo "dictionaries-common dictionaries-common/default-showboolean boolean false" | debconf-set-selections 2>/dev/null || true
+
+# Fix any broken dpkg state
+dpkg --configure -a 2>/dev/null || true
+
+# Ensure locale is set
+locale-gen en_US.UTF-8 2>/dev/null || true
+update-locale LANG=en_US.UTF-8 2>/dev/null || true
+
+# Regenerate initramfs if needed
+update-initramfs -u 2>/dev/null || true
+
+# Update GRUB
+update-grub 2>/dev/null || true
+
+# Build knowledge database
+if [ -f /usr/local/share/lastxos/knowledge/build-db.py ]; then
+    python3 /usr/local/share/lastxos/knowledge/build-db.py 2>/dev/null || true
 fi
 
+# Create agent directories
+mkdir -p /var/log/lastxos-agent /var/backups/lastxos
+chmod 700 /var/log/lastxos-agent /var/backups/lastxos
+
+# Enable services via explicit symlinks
 enable_service() {
     unit="$1"
     target="${2:-multi-user.target}"
@@ -28,13 +46,12 @@ enable_service zramswap.service
 enable_service auditd.service
 enable_service lastxos-smoke.service graphical.target
 
-update-grub 2>/dev/null || true
-
-# Build the agent knowledge database
-if [ -f /usr/local/share/lastxos/knowledge/build-db.py ]; then
-    python3 /usr/local/share/lastxos/knowledge/build-db.py 2>/dev/null || true
+# Configure Calamares branding
+if [ -d /etc/calamares/branding/debian ]; then
+    cp -a /etc/calamares/branding/debian /etc/calamares/branding/lastxos
+    cp /usr/share/lastxos/calamares/branding.desc /etc/calamares/branding/lastxos/branding.desc 2>/dev/null || true
+    cp /usr/share/pixmaps/lastxos-logo.svg /etc/calamares/branding/lastxos/lastxos-logo.svg 2>/dev/null || true
+    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/slide1.png 2>/dev/null || true
+    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/welcome.png 2>/dev/null || true
+    sed -i 's/^branding: .*/branding: lastxos/' /etc/calamares/settings.conf 2>/dev/null || true
 fi
-
-# Create agent directories
-mkdir -p /var/log/lastxos-agent /var/backups/lastxos
-chmod 700 /var/log/lastxos-agent /var/backups/lastxos
