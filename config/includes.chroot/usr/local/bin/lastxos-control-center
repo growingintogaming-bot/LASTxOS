@@ -1,0 +1,49 @@
+#!/bin/sh
+set -eu
+
+while :; do
+    choice=$(zenity --list \
+        --title="LASTxOS Control Center" \
+        --width=760 --height=520 \
+        --column="Action" --column="Description" \
+        "Agent" "Open the LASTxOS AI assistant" \
+        "WhatsApp" "Connect the agent to your WhatsApp" \
+        "LLM Setup" "Install and configure the local AI model" \
+        "Gaming Mode" "Toggle maximum gaming performance" \
+        "Security Toolkit" "Penetration testing and forensics tools" \
+        "Self-Update" "Check GitHub for LASTxOS updates" \
+        "Agent Learning" "View learned preferences and knowledge" \
+        "Software" "Browse Debian and Flatpak applications" \
+        "Updates" "Install operating system and firmware updates" \
+        "Security" "Check Secure Boot, AppArmor, firewall, and updates" \
+        "Backups" "Protect personal files with scheduled backups" \
+        "Snapshots" "Create or restore a system snapshot" \
+        "Firewall" "Review incoming network access" \
+        "Firmware" "Update supported device firmware" \
+        "Windows Apps" "Install Bottles for isolated Windows applications" \
+        "Gaming" "Install Steam with Proton compatibility" \
+        "Hardware Report" "Create a diagnostic report for this PC") || exit 0
+
+    case "$choice" in
+        Agent) lastxos-agent-gui >/dev/null 2>&1 & ;;
+        WhatsApp) xfce4-terminal --title="WhatsApp Bridge" --command="lastxos-whatsapp setup; read" >/dev/null 2>&1 & ;;
+        "LLM Setup") xfce4-terminal --title="LLM Setup" --command="lastxos-llm setup; read" >/dev/null 2>&1 & ;;
+        "Gaming Mode") xfce4-terminal --title="Gaming Mode" --command="lastxos-gaming-mode toggle; read" >/dev/null 2>&1 & ;;
+        "Security Toolkit") xfce4-terminal --title="Security Toolkit" --command=lastxos-security-toolkit >/dev/null 2>&1 & ;;
+        "Self-Update") xfce4-terminal --title="LASTxOS Update" --command=lastxos-self-update --status >/dev/null 2>&1 & ;;
+        "Agent Learning") xfce4-terminal --title="Agent Learning" --command="lastxos-agent-learn profile; read" >/dev/null 2>&1 & ;;
+        Software) gnome-software >/dev/null 2>&1 & ;;
+        Updates) xfce4-terminal --title="LASTxOS Update" --hold --command=/usr/local/sbin/lastxos-update >/dev/null 2>&1 & ;;
+        Security) xfce4-terminal --title="LASTxOS Security" --hold --command=lastxos-doctor >/dev/null 2>&1 & ;;
+        Backups) deja-dup >/dev/null 2>&1 & ;;
+        Snapshots) timeshift-launcher >/dev/null 2>&1 & ;;
+        Firewall) gufw >/dev/null 2>&1 & ;;
+        Firmware) gnome-firmware >/dev/null 2>&1 & ;;
+        "Windows Apps") lastxos-install-app bottles ;;
+        Gaming) lastxos-install-app steam ;;
+        "Hardware Report")
+            report=$(lastxos-hardware-report)
+            zenity --info --title="Hardware Report" --text="$report"
+            ;;
+    esac
+done

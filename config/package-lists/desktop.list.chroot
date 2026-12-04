@@ -1,0 +1,267 @@
+# Desktop and session
+task-xfce-desktop
+lightdm
+lightdm-gtk-greeter
+xfce4-whiskermenu-plugin
+xfce4-pulseaudio-plugin
+xfce4-power-manager
+xfce4-terminal
+network-manager-gnome
+arc-theme
+papirus-icon-theme
+fonts-noto
+fonts-noto-color-emoji
+plymouth
+plymouth-themes
+linux-image-amd64
+shim-signed
+grub-efi-amd64-signed
+mokutil
+calamares
+calamares-settings-debian
+
+# Browser, office, media, and files
+firefox-esr
+libreoffice-writer
+libreoffice-calc
+libreoffice-impress
+vlc
+evince
+file-roller
+thunar-archive-plugin
+mousepad
+ristretto
+thunderbird
+simple-scan
+gnome-calculator
+hunspell-en-us
+libreoffice-style-breeze
+
+# Software center and sandboxed applications
+gnome-software
+gnome-software-plugin-deb
+gnome-software-plugin-flatpak
+gnome-software-plugin-fwupd
+packagekit
+flatpak
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+synaptic
+
+# Hardware and connectivity
+firmware-linux
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-amd-graphics
+firmware-misc-nonfree
+intel-microcode
+amd64-microcode
+bluez
+blueman
+fwupd
+cups
+system-config-printer
+pavucontrol
+gnome-firmware
+power-profiles-daemon
+thermald
+fprintd
+libpam-fprintd
+bolt
+iio-sensor-proxy
+switcheroo-control
+mesa-utils
+mesa-vulkan-drivers
+vulkan-tools
+intel-media-va-driver
+mesa-va-drivers
+mesa-vdpau-drivers
+
+# Recovery and administration
+gparted
+gnome-disk-utility
+dosfstools
+ntfs-3g
+exfatprogs
+smartmontools
+testdisk
+timeshift
+deja-dup
+keepassxc-full
+gufw
+sudo
+curl
+wget
+git
+bash-completion
+os-prober
+unattended-upgrades
+needrestart
+apparmor
+apparmor-utils
+apparmor-profiles-extra
+apparmor-notify
+ufw
+libpam-pwquality
+auditd
+zram-tools
+zenity
+inxi
+pciutils
+usbutils
+lshw
+
+# Windows applications and gaming
+wine
+wine64
+winetricks
+lutris
+gamemode
+mangohud
+
+# Security toolkit — reconnaissance
+nmap
+masscan
+arp-scan
+bind9-dnsutils
+whois
+hping3
+
+# Security toolkit — web testing
+sqlmap
+nikto
+gobuster
+wfuzz
+dirb
+
+# Security toolkit — wireless
+aircrack-ng
+reaver
+macchanger
+
+# Security toolkit — password attacks
+john
+john-data
+hashcat
+hydra
+crunch
+cewl
+
+# Security toolkit — forensics
+sleuthkit
+autopsy
+foremost
+binwalk
+scalpel
+
+# Security toolkit — reverse engineering
+gdb
+strace
+ltrace
+checksec
+
+# Security toolkit — network analysis
+wireshark
+tcpdump
+socat
+netcat-openbsd
+proxychains4
+dsniff
+ettercap-text-only
+bettercap
+
+# Security toolkit — anonymity
+tor
+torbrowser-launcher
+
+# Development & scripting
+build-essential
+python3-pip
+python3-venv
+ruby
+perl
+nodejs
+tmux
+vim
+
+# Gaming — performance
+libvulkan1
+gamemode-daemon
+
+# Gaming — drivers & compatibility
+dxvk-wine64
+libgamemode0
+libgamemodeauto0
+
+# Fastest download managers
+aria2
+axel
+uget
+
+# Fastest browsers
+chromium
+
+# Network speed
+resolvconf
+ethtool
+net-tools
+
+# Premium tools — image & graphics
+gimp
+inkscape
+shotwell
+darktable
+
+# Premium tools — audio & video
+audacity
+obs-studio
+handbrake
+
+# Premium tools — productivity
+libreoffice
+gnome-calendar
+gnote
+
+# Premium tools — archive & compression
+p7zip-full
+p7zip-rar
+unrar
+zip
+unzip
+
+# Premium tools — system utilities
+flameshot
+htop
+iotop
+ncdu
+gnome-system-monitor
+baobab
+
+# Premium tools — media
+clementine
+strawberry
+transmission-gtk
+cheese
+guvcview
+
+# Premium tools — fonts & theming
+fonts-liberation
+fonts-dejavu
+
+# Premium tools — clipboard & productivity
+clipit
+xdotool
+scrot
+imagemagick
+tesseract-ocr
+tesseract-ocr-eng
+
+# Voice & visual
+espeak-ng
+alsa-utils
+python3-pil
+
+# Premium tools — PDF & documents
+okular
+xournalpp

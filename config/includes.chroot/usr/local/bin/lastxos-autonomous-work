@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""LASTxOS Autonomous Worker — lets the agent see the screen and do work.
+
+The agent observes the screen, understands what's visible, decides what to do,
+takes action, and repeats until the task is complete.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# Add vision module
+sys.path.insert(0, "/usr/local/share/lastxos/vision")
+sys.path.insert(0, str(Path(__file__).parent.parent / "vision"))
+
+C = {"r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "b": "\033[34m",
+     "c": "\033[36m", "d": "\033[0m", "bold": "\033[1m"}
+
+def ok(msg):   print(f"{C['g']}{msg}{C['d']}")
+def warn(msg): print(f"{C['y']}{msg}{C['d']}")
+def err(msg):  print(f"{C['r']}{msg}{C['d']}")
+
+
+def capture_state():
+    """Capture the current screen state for the agent to analyze."""
+    import importlib.util
+    vision_path = Path("/usr/local/share/lastxos/vision/screen-vision.py")
+    spec = importlib.util.spec_from_file_location("screen_vision", vision_path)
+    vision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vision)
+
+    screenshot = vision.take_screenshot()
+    ocr_text = vision.extract_text_ocr(screenshot) if screenshot else ""
+    active = vision.get_active_window()
+    windows = vision.list_windows()
+
+    return {
+        "screenshot": screenshot,
+        "ocr_text": ocr_text,
+        "active_window": active,
+        "windows": windows,
+    }
+
+
+def ask_llm(task, state, history):
+    """Ask the local LLM what to do next based on current screen state."""
+    try:
+        import urllib.request
+
+        # Build context about what's on screen
+        screen_desc = ""
+        if state.get("active_window"):
+            screen_desc += f"Active window: {state['active_window'].get('title', 'Unknown')}\n"
+        if state.get("windows"):
+            screen_desc += f"Open windows: {[w['title'] for w in state['windows'][:5]]}\n"
+        if state.get("ocr_text"):
+            # Show first 500 chars of screen text
+            screen_desc += f"Screen text (OCR): {state['ocr_text'][:500]}\n"
+
+        history_text = ""
+        for h in history[-3:]:
+            history_text += f"Previous action: {h.get('action', 'none')} -> {h.get('result', 'unknown')}\n"
+
+        prompt = f"""You are controlling a Linux desktop. Your task is: {task}
+
+CURRENT SCREEN STATE:
+{screen_desc}
+
+{history_text}
+
+Decide the next action. Respond with ONLY a JSON object:
+{{"action": "click|x|y", "x": number, "y": number}}
+{{"action": "type", "text": "..."}}
+{{"action": "key", "combo": "ctrl+c"}}
+{{"action": "open", "app": "..."}}
+{{"action": "exec", "command": "..."}}
+{{"action": "screenshot"}}
+{{"action": "done", "reason": "..."}}
+
+Choose the simplest action that makes progress."""
+
+        payload = {
+            "model": "qwen2.5-coder:7b",
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.1, "num_predict": 256},
+        }
+
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            result = json.loads(resp.read().decode())
+
+        response = result.get("response", "")
+        # Extract JSON
+        for line in response.splitlines():
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    return json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+        return None
+    except Exception as e:
+        return None
+
+
+def execute_action(action):
+    """Execute a single action on the desktop."""
+    act = action.get("action", "")
+
+    if act == "click":
+        x, y = action.get("x", 0), action.get("y", 0)
+        subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"],
+                       capture_output=True, timeout=5)
+        return f"Clicked ({x},{y})"
+
+    elif act == "type":
+        text = action.get("text", "")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "12", text],
+                       capture_output=True, timeout=10)
+        return f"Typed: {text[:50]}"
+
+    elif act == "key":
+        combo = action.get("combo", "")
+        subprocess.run(["xdotool", "key", "--clearmodifiers", combo],
+                       capture_output=True, timeout=5)
+        return f"Pressed: {combo}"
+
+    elif act == "open":
+        app = action.get("app", "")
+        subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        return f"Opened: {app}"
+
+    elif act == "exec":
+        cmd = action.get("command", "")
+        r = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=60)
+        return f"Executed: {cmd} (rc={r.returncode})"
+
+    elif act == "screenshot":
+        return "Screenshot captured"
+
+    elif act == "done":
+        return f"DONE: {action.get('reason', 'Task complete')}"
+
+    return f"Unknown action: {act}"
+
+
+def autonomous_work(task, max_steps=20):
+    """Run an autonomous work loop: see → think → act → repeat."""
+    print(f"\n{C['bold']}{C['c']}Autonomous Work Mode{C['d']}")
+    print(f"  Task: {task}")
+    print(f"  Max steps: {max_steps}")
+    print(f"  Press Ctrl+C to stop\n")
+
+    history = []
+
+    for step in range(1, max_steps + 1):
+        print(f"{C['bold']}--- Step {step}/{max_steps} ---{C['d']}")
+
+        # 1. See
+        state = capture_state()
+        if state.get("ocr_text"):
+            print(f"  Screen: {state['ocr_text'][:100]}...")
+
+        # 2. Think
+        action = ask_llm(task, state, history)
+        if not action:
+            warn("  LLM didn't respond. Using keyboard shortcut.")
+            action = {"action": "key", "combo": "Return"}
+
+        # 3. Act
+        result = execute_action(action)
+        print(f"  Action: {result}")
+        history.append({"action": action.get("action"), "result": result})
+
+        # 4. Check if done
+        if action.get("action") == "done":
+            ok(f"\n  Task complete: {action.get('reason', '')}")
+            return True
+
+        # Brief pause between actions
+        time.sleep(1)
+
+    warn(f"\n  Reached max steps ({max_steps}). Task may be incomplete.")
+    return False
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS Autonomous Worker")
+    ap.add_argument("task", nargs="*", help="Task description")
+    ap.add_argument("--steps", type=int, default=20, help="Max autonomous steps")
+    ap.add_argument("--see", action="store_true", help="Just capture and describe screen")
+    args = ap.parse_args()
+
+    if args.see:
+        state = capture_state()
+        print(f"\nActive window: {state['active_window'].get('title', 'Unknown')}")
+        print(f"Windows: {[w['title'] for w in state['windows'][:5]]}")
+        if state['ocr_text']:
+            print(f"\nScreen text:\n{state['ocr_text'][:1000]}")
+        return
+
+    task = " ".join(args.task) if args.task else ""
+    if not task:
+        print("Usage: lastxos-autonomous-work <task description> [--steps N]")
+        print("       lastxos-autonomous-work --see  (just look at screen)")
+        return
+
+    autonomous_work(task, args.steps)
+
+
+if __name__ == "__main__":
+    main()

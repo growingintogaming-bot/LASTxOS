@@ -1,0 +1,57 @@
+#!/bin/sh
+# LASTxOS Agent — GUI launcher (Zenity)
+set -eu
+
+while true; do
+    CHOICE=$(zenity --list \
+        --title="LASTxOS Agent" \
+        --text="Your local AI assistant" \
+        --width=600 --height=420 \
+        --column="Action" --column="Description" \
+        "Interactive Agent" "Open the command-line agent" \
+        "Natural Language" "Type a request in plain English" \
+        "System Status"    "View current system health" \
+        "Permissions"      "View and change agent capabilities" \
+        "Security Toolkit" "Open pentest / forensics tools" \
+        "Audit Log"        "View agent activity history" \
+        "Kill Switch"      "Emergency stop all agent activity" \
+        "Screenshot"       "Capture the current screen" \
+        2>/dev/null) || exit 0
+
+    case "$CHOICE" in
+        "Interactive Agent")
+            xfce4-terminal --title="LASTxOS Agent" --command="lastxos-agent" &
+            ;;
+        "Natural Language")
+            TEXT=$(zenity --entry --title="Agent — Natural Language" \
+                --text="What would you like me to do?" \
+                --width=500 2>/dev/null) || continue
+            if [ -n "$TEXT" ]; then
+                xfce4-terminal --title="LASTxOS Agent" --command="lastxos-agent ai '$TEXT'" &
+            fi
+            ;;
+        "System Status")
+            xfce4-terminal --title="LASTxOS Status" --command="lastxos-agent --status; read" &
+            ;;
+        "Permissions")
+            xfce4-terminal --title="Agent Permissions" --command="lastxos-agent caps; read" &
+            ;;
+        "Security Toolkit")
+            xfce4-terminal --title="Security Toolkit" --command="lastxos-security-toolkit" &
+            ;;
+        "Audit Log")
+            xfce4-terminal --title="Agent Audit Log" --command="lastxos-agent audit 50; read" &
+            ;;
+        "Kill Switch")
+            zenity --question --title="Kill Switch" \
+                --text="Activate the emergency kill switch?\nAll agent activity will be stopped." \
+                --width=400 2>/dev/null && \
+                lastxos-agent-kill on && \
+                zenity --info --title="Kill Switch" --text="Agent has been stopped." 2>/dev/null
+            ;;
+        "Screenshot")
+            scrot -o "$HOME/Pictures/lastxos-agent/screen-$(date +%s).png" 2>/dev/null && \
+                zenity --info --title="Screenshot" --text="Screenshot saved to Pictures/lastxos-agent/" 2>/dev/null
+            ;;
+    esac
+done

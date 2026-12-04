@@ -1,0 +1,31 @@
+#!/bin/sh
+# LASTxOS Agent — emergency kill switch
+set -eu
+
+FLAG=/etc/lastxos/KILL
+
+case "${1:-}" in
+    on|activate|kill)
+        touch "$FLAG"
+        chmod 600 "$FLAG"
+        printf '\033[31mKILL SWITCH ACTIVATED\033[0m\n'
+        printf 'The LASTxOS agent is now disabled.\n'
+        printf 'Remove %s to re-enable.\n' "$FLAG"
+        ;;
+    off|deactivate|reset)
+        rm -f "$FLAG"
+        printf '\033[32mKill switch deactivated.\033[0m\n'
+        printf 'The LASTxOS agent can run again.\n'
+        ;;
+    status)
+        if [ -f "$FLAG" ]; then
+            printf '\033[31mKILL SWITCH: ACTIVE\033[0m\n'
+        else
+            printf '\033[32mKILL SWITCH: inactive\033[0m\n'
+        fi
+        ;;
+    *)
+        printf 'Usage: lastxos-agent-kill {on|off|status}\n'
+        exit 2
+        ;;
+esac

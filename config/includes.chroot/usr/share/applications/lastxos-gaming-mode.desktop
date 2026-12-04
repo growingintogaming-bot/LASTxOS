@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Gaming Mode
+Comment=Toggle maximum gaming performance
+Icon=applications-games
+Exec=xfce4-terminal --title="Gaming Mode" --command="lastxos-gaming-mode toggle; read"
+Terminal=false
+Categories=Game;
+Keywords=gaming;performance;fps;game;

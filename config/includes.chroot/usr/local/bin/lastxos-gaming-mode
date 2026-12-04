@@ -1,0 +1,135 @@
+#!/bin/bash
+# LASTxOS Gaming Mode — maximum performance toggle
+set -eu
+
+STATE_FILE="/var/run/lastxos-gaming-mode"
+
+# Restore settings on unexpected exit
+cleanup() {
+    if [ -f "$STATE_FILE" ]; then
+        echo ""
+        echo "Restoring normal mode (interrupted)..."
+        for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+            echo schedutil > "$gov" 2>/dev/null || true
+        done
+        xfconf-query -c xfwm4 -p /general/use_compositing -s true 2>/dev/null || true
+        rm -f "$STATE_FILE"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+case "${1:-toggle}" in
+    on|enable)
+        echo "Enabling Gaming Mode..."
+
+        # CPU: performance governor
+        for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+            echo performance > "$gov" 2>/dev/null || true
+        done
+
+        # GPU: performance mode (AMD)
+        for gpu in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+            echo high > "$gpu" 2>/dev/null || true
+        done
+
+        # GPU: disable power saving (Intel)
+        for gpu in /sys/class/drm/card*/gt/gt0/rps_boost; do
+            echo 1 > "$gpu" 2>/dev/null || true
+        done
+
+        # Disable Bluetooth power saving
+        iwconfig wlan0 power off 2>/dev/null || true
+
+        # Disable IPv6 (reduces latency in some games)
+        sysctl -w net.ipv6.conf.all.disable_ipv6=1 2>/dev/null || true
+
+        # Lower swappiness (use RAM, not swap)
+        sysctl -w vm.swappiness=10 2>/dev/null || true
+
+        # TCP: reduce latency
+        sysctl -w net.ipv4.tcp_low_latency=1 2>/dev/null || true
+
+        # Disable kernel watchdog (reduces latency)
+        sysctl -w kernel.nmi_watchdog=0 2>/dev/null || true
+
+        # Kill non-essential services
+        for svc in cups bluetooth avahi-daemon ModemManager; do
+            systemctl stop "$svc" 2>/dev/null || true
+        done
+
+        # Disable compositing for XFCE (reduces input lag)
+        xfconf-query -c xfwm4 -p /general/use_compositing -s false 2>/dev/null || true
+
+        # Set process priority
+        renice -n -10 $$ 2>/dev/null || true
+
+        echo "GAMING_MODE=ON" > "$STATE_FILE"
+        echo ""
+        echo "Gaming Mode: ON"
+        echo "  CPU: performance governor"
+        echo "  Compositing: disabled"
+        echo "  Bluetooth/CUPS/Avahi: stopped"
+        echo "  Network: optimized for low latency"
+        echo ""
+        echo "Run 'lastxos-gaming-mode off' to restore normal mode."
+        ;;
+
+    off|disable)
+        echo "Disabling Gaming Mode..."
+
+        # CPU: powersave/schedutil governor
+        for gov in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+            echo schedutil > "$gov" 2>/dev/null || true
+        done
+
+        # GPU: auto mode (AMD)
+        for gpu in /sys/class/drm/card*/device/power_dpm_force_performance_level; do
+            echo auto > "$gpu" 2>/dev/null || true
+        done
+
+        # Re-enable IPv6
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
+
+        # Restore swappiness
+        sysctl -w vm.swappiness=60 2>/dev/null || true
+
+        # Restore TCP
+        sysctl -w net.ipv4.tcp_low_latency=0 2>/dev/null || true
+
+        # Re-enable watchdog
+        sysctl -w kernel.nmi_watchdog=1 2>/dev/null || true
+
+        # Restart services
+        for svc in cups bluetooth avahi-daemon ModemManager; do
+            systemctl start "$svc" 2>/dev/null || true
+        done
+
+        # Re-enable compositing
+        xfconf-query -c xfwm4 -p /general/use_compositing -s true 2>/dev/null || true
+
+        rm -f "$STATE_FILE"
+        echo ""
+        echo "Gaming Mode: OFF (normal mode restored)"
+        ;;
+
+    status)
+        if [ -f "$STATE_FILE" ]; then
+            echo "Gaming Mode: ON"
+        else
+            echo "Gaming Mode: OFF"
+        fi
+        ;;
+
+    toggle)
+        if [ -f "$STATE_FILE" ]; then
+            exec "$0" off
+        else
+            exec "$0" on
+        fi
+        ;;
+
+    *)
+        echo "Usage: lastxos-gaming-mode {on|off|toggle|status}"
+        exit 2
+        ;;
+esac

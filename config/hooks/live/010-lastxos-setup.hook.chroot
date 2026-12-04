@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+if [ -d /etc/calamares/branding/debian ]; then
+    cp -a /etc/calamares/branding/debian /etc/calamares/branding/lastxos
+    cp /usr/share/lastxos/calamares/branding.desc /etc/calamares/branding/lastxos/branding.desc
+    cp /usr/share/pixmaps/lastxos-logo.svg /etc/calamares/branding/lastxos/lastxos-logo.svg
+    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/slide1.png
+    cp /usr/share/backgrounds/lastxos/wallpaper.png /etc/calamares/branding/lastxos/welcome.png
+    sed -i 's/^branding: .*/branding: lastxos/' /etc/calamares/settings.conf
+fi
+
+enable_service() {
+    unit="$1"
+    target="${2:-multi-user.target}"
+    src="/lib/systemd/system/${unit}"
+    dest="/etc/systemd/system/${target}.wants/${unit}"
+    if [ -f "$src" ]; then
+        mkdir -p "$(dirname "$dest")"
+        ln -sf "$src" "$dest"
+    fi
+}
+
+enable_service ufw.service
+enable_service apt-daily.timer
+enable_service apt-daily-upgrade.timer
+enable_service zramswap.service
+enable_service auditd.service
+enable_service lastxos-smoke.service graphical.target
+
+update-grub 2>/dev/null || true
+
+# Build the agent knowledge database
+if [ -f /usr/local/share/lastxos/knowledge/build-db.py ]; then
+    python3 /usr/local/share/lastxos/knowledge/build-db.py 2>/dev/null || true
+fi
+
+# Create agent directories
+mkdir -p /var/log/lastxos-agent /var/backups/lastxos
+chmod 700 /var/log/lastxos-agent /var/backups/lastxos

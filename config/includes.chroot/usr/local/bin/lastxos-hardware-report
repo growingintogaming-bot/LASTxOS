@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+output=${1:-"$HOME/Documents/LASTxOS-hardware-$(date +%Y%m%d-%H%M%S).txt"}
+mkdir -p "$(dirname "$output")"
+
+{
+    printf 'LASTxOS hardware report\nGenerated: %s\n\n' "$(date --iso-8601=seconds)"
+    printf '%s\n' "== Operating system =="
+    cat /etc/os-release
+    printf '\n%s\n' "== Kernel =="
+    uname -a
+    printf '\n%s\n' "== Secure Boot =="
+    mokutil --sb-state 2>&1 || true
+    printf '\n%s\n' "== Processor and memory =="
+    lscpu
+    free -h
+    printf '\n%s\n' "== Graphics, network, and controllers =="
+    lspci -nnk
+    printf '\n%s\n' "== USB devices =="
+    lsusb
+    printf '\n%s\n' "== Storage =="
+    lsblk -o NAME,MODEL,SIZE,FSTYPE,FSVER,MOUNTPOINTS
+    printf '\n%s\n' "== Firmware updates =="
+    fwupdmgr get-devices 2>&1 || true
+    printf '\n%s\n' "== Failed services =="
+    systemctl --failed --no-pager 2>&1 || true
+} > "$output"
+
+printf 'Hardware report: %s\n' "$output"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LASTxOS Agent
+Comment=Your local AI assistant — command, automate, control
+Icon=lastxos-logo
+Exec=lastxos-agent-gui
+Terminal=false
+Categories=System;Utility;AI;
+Keywords=agent;ai;assistant;automation;control;

@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""LASTxOS LLM Manager — local Ollama integration.
+
+Installs, configures, and manages the local LLM that powers the LASTxOS agent.
+All inference happens on this machine. No data ever leaves unless explicitly
+configured by the user.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+C = {"r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "b": "\033[34m",
+     "m": "\033[35m", "c": "\033[36m", "d": "\033[0m", "bold": "\033[1m"}
+
+def ok(msg):   print(f"{C['g']}{msg}{C['d']}")
+def warn(msg): print(f"{C['y']}{msg}{C['d']}")
+def err(msg):  print(f"{C['r']}{msg}{C['d']}")
+
+CONFIG_DIR  = Path("/etc/lastxos")
+LLM_CONFIG  = CONFIG_DIR / "llm-config.json"
+OLLAMA_URL  = "http://127.0.0.1:11434"
+
+DEFAULT_LLM_CONFIG = {
+    "provider": "ollama",
+    "model": "qwen2.5-coder:7b",
+    "fallback_model": "llama3.2:3b",
+    "auto_start": True,
+    "auto_install": True,
+    "context_length": 8192,
+    "temperature": 0.3,
+    "max_tokens": 2048,
+    "installed_models": [],
+    "last_used": None,
+    "total_queries": 0,
+}
+
+# Recommended models ranked by quality/speed tradeoff
+RECOMMENDED_MODELS = [
+    {"name": "qwen2.5-coder:7b",    "size": "4.7GB", "desc": "Best for code + system tasks",  "priority": 1},
+    {"name": "llama3.2:3b",         "size": "2.0GB", "desc": "Fast, good general purpose",     "priority": 2},
+    {"name": "mistral:7b",          "size": "4.1GB", "desc": "Strong reasoning",               "priority": 3},
+    {"name": "phi3:mini",           "size": "2.3GB", "desc": "Microsoft, fast + capable",      "priority": 4},
+    {"name": "gemma2:2b",           "size": "1.6GB", "desc": "Google, very lightweight",       "priority": 5},
+    {"name": "qwen2.5-coder:14b",   "size": "8.9GB", "desc": "Best quality (needs 16GB+ RAM)", "priority": 6},
+]
+
+
+def load_config():
+    if LLM_CONFIG.exists():
+        cfg = json.loads(LLM_CONFIG.read_text())
+        for k, v in DEFAULT_LLM_CONFIG.items():
+            cfg.setdefault(k, v)
+        return cfg
+    return DEFAULT_LLM_CONFIG.copy()
+
+
+def save_config(cfg):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    LLM_CONFIG.write_text(json.dumps(cfg, indent=2))
+    os.chmod(LLM_CONFIG, 0o600)
+
+
+def ollama_installed():
+    return shutil.which("ollama") is not None
+
+
+def ollama_running():
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def install_ollama():
+    """Install Ollama using the official installer."""
+    if ollama_installed():
+        ok("Ollama is already installed.")
+        return True
+
+    warn("Installing Ollama (this may take a few minutes)…")
+    try:
+        r = subprocess.run(
+            ["sh", "-c", "curl -fsSL https://ollama.com/install.sh | sh"],
+            capture_output=True, text=True, timeout=300,
+        )
+        if r.returncode == 0:
+            ok("Ollama installed successfully.")
+            return True
+        else:
+            err(f"Install failed: {r.stderr[:300]}")
+            return False
+    except Exception as e:
+        err(f"Install error: {e}")
+        return False
+
+
+def start_ollama():
+    """Start the Ollama service."""
+    if ollama_running():
+        ok("Ollama is already running.")
+        return True
+
+    if not ollama_installed():
+        err("Ollama is not installed. Run: lastxos-llm install")
+        return False
+
+    warn("Starting Ollama service…")
+    try:
+        subprocess.Popen(
+            ["ollama", "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        # Wait for it to be ready
+        for _ in range(20):
+            time.sleep(1)
+            if ollama_running():
+                ok("Ollama is running.")
+                return True
+        err("Ollama failed to start within 20 seconds.")
+        return False
+    except Exception as e:
+        err(f"Start error: {e}")
+        return False
+
+
+def pull_model(model_name):
+    """Download a model."""
+    if not ollama_running():
+        if not start_ollama():
+            return False
+
+    warn(f"Downloading model: {model_name} (this may take several minutes)…")
+    try:
+        r = subprocess.run(
+            ["ollama", "pull", model_name],
+            capture_output=True, text=True, timeout=1200,
+        )
+        if r.returncode == 0:
+            ok(f"Model ready: {model_name}")
+            cfg = load_config()
+            if model_name not in cfg.get("installed_models", []):
+                cfg.setdefault("installed_models", []).append(model_name)
+            save_config(cfg)
+            return True
+        else:
+            err(f"Pull failed: {r.stderr[:300]}")
+            return False
+    except Exception as e:
+        err(f"Pull error: {e}")
+        return False
+
+
+def list_models():
+    """List installed models."""
+    if not ollama_running():
+        warn("Ollama is not running.")
+        return []
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"{OLLAMA_URL}/api/tags")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode())
+        return [m["name"] for m in data.get("models", [])]
+    except Exception:
+        return []
+
+
+def generate(prompt, system_prompt="", model=None, stream=False):
+    """Send a prompt to the local LLM and get a response."""
+    if not ollama_running():
+        if not start_ollama():
+            return None
+
+    cfg = load_config()
+    model = model or cfg.get("model", "llama3.2:3b")
+
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": stream,
+        "options": {
+            "temperature": cfg.get("temperature", 0.3),
+            "num_ctx": cfg.get("context_length", 8192),
+            "num_predict": cfg.get("max_tokens", 2048),
+        },
+    }
+    if system_prompt:
+        payload["system"] = system_prompt
+
+    try:
+        import urllib.request
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            f"{OLLAMA_URL}/api/generate",
+            data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            result = json.loads(resp.read().decode())
+        cfg["total_queries"] = cfg.get("total_queries", 0) + 1
+        cfg["last_used"] = model
+        save_config(cfg)
+        return result.get("response", "")
+    except Exception as e:
+        err(f"LLM error: {e}")
+        return None
+
+
+def generate_with_tools(prompt, tools, system_prompt="", model=None):
+    """Send a prompt with tool definitions for function calling."""
+    if not ollama_running():
+        if not start_ollama():
+            return None
+
+    cfg = load_config()
+    model = model or cfg.get("model", "llama3.2:3b")
+
+    # Build tool-augmented system prompt
+    tool_descriptions = "\n".join(
+        f"- {t['name']}: {t['description']} (params: {json.dumps(t.get('parameters', {}))})"
+        for t in tools
+    )
+    augmented_system = f"""{system_prompt}
+
+AVAILABLE TOOLS:
+{tool_descriptions}
+
+When you need to perform an action, respond with a JSON tool call in this format:
+{{"tool": "<tool_name>", "params": {{...}}}}
+
+When you just need to respond to the user, respond normally in plain text.
+"""
+
+    return generate(prompt, system_prompt=augmented_system, model=model)
+
+
+def status():
+    """Show LLM status."""
+    cfg = load_config()
+    installed = ollama_installed()
+    running = ollama_running()
+    models = list_models() if running else []
+
+    print(f"\n{C['bold']}LLM Status{C['d']}")
+    print(f"  Provider:  {cfg.get('provider', 'ollama')}")
+    print(f"  Installed: {'Yes' if installed else 'No'}")
+    print(f"  Running:   {'Yes' if running else 'No'}")
+    print(f"  Model:     {cfg.get('model', 'none')}")
+    print(f"  Fallback:  {cfg.get('fallback_model', 'none')}")
+    print(f"  Queries:   {cfg.get('total_queries', 0)}")
+    if models:
+        print(f"  Models:    {', '.join(models[:5])}")
+    print()
+
+    if not installed:
+        warn("Run: lastxos-llm install")
+    elif not running:
+        warn("Run: lastxos-llm start")
+    elif not models:
+        warn("Run: lastxos-llm pull qwen2.5-coder:7b")
+
+
+def setup():
+    """Full setup: install, start, pull recommended model."""
+    print(f"\n{C['bold']}{C['c']}LASTxOS LLM Setup{C['d']}\n")
+
+    if not install_ollama():
+        return False
+
+    if not start_ollama():
+        return False
+
+    cfg = load_config()
+    model = cfg.get("model", "qwen2.5-coder:7b")
+    if model not in list_models():
+        if not pull_model(model):
+            warn("Primary model failed, trying fallback…")
+            fallback = cfg.get("fallback_model", "llama3.2:3b")
+            if not pull_model(fallback):
+                err("Could not download any model.")
+                return False
+            cfg["model"] = fallback
+            save_config(cfg)
+
+    ok("LLM setup complete!")
+    status()
+    return True
+
+
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS LLM Manager")
+    ap.add_argument("command", nargs="?", default="status")
+    ap.add_argument("--model", help="Model name")
+    args = ap.parse_args()
+
+    if args.command == "install":
+        install_ollama()
+    elif args.command == "start":
+        start_ollama()
+    elif args.command == "setup":
+        setup()
+    elif args.command == "status":
+        status()
+    elif args.command == "models":
+        for m in list_models():
+            print(f"  {m}")
+    elif args.command == "pull" and args.model:
+        pull_model(args.model)
+    elif args.command == "test":
+        result = generate("Say hello in exactly 5 words.", system_prompt="You are a helpful assistant.")
+        if result:
+            ok(f"LLM response: {result}")
+        else:
+            err("LLM test failed.")
+    elif args.command == "recommend":
+        print(f"\n{C['bold']}Recommended models for LASTxOS:{C['d']}\n")
+        for m in RECOMMENDED_MODELS:
+            print(f"  {m['name']:30s} {m['size']:>6s}  {m['desc']}")
+        print(f"\n  Install with: lastxos-llm pull <model-name>")
+        print()
+    else:
+        print("Usage: lastxos-llm {install|start|setup|status|models|pull|test|recommend}")
+
+
+if __name__ == "__main__":
+    main()

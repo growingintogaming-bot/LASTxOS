@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""LASTxOS WhatsApp Bridge — receive orders from WhatsApp, execute on the agent.
+
+Links to your personal WhatsApp account via QR code. When you send a message
+to your own number (or a dedicated number), the agent processes it and replies.
+
+Architecture:
+  WhatsApp <-> Baileys (Node.js) <-> Python handler <-> LASTxOS Agent
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CONFIG_DIR = Path("/etc/lastxos")
+WA_CONFIG = CONFIG_DIR / "whatsapp-config.json"
+WA_SESSION = CONFIG_DIR / "whatsapp-session"
+WA_NODE_DIR = Path("/usr/local/share/lastxos/whatsapp")
+PID_FILE = CONFIG_DIR / "whatsapp.pid"
+LOG_FILE = Path("/var/log/lastxos-agent/whatsapp.log")
+
+C = {"r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "c": "\033[36m", "d": "\033[0m", "bold": "\033[1m"}
+
+def ok(msg):   print(f"{C['g']}{msg}{C['d']}")
+def warn(msg): print(f"{C['y']}{msg}{C['d']}")
+def err(msg):  print(f"{C['r']}{msg}{C['d']}")
+
+
+DEFAULT_CONFIG = {
+    "enabled": False,
+    "owner_number": "",
+    "agent_name": "LASTxOS Agent",
+    "auto_reply": True,
+    "allowed_numbers": [],
+    "command_prefix": "",
+    "session_path": str(WA_SESSION),
+}
+
+
+def load_config():
+    if WA_CONFIG.exists():
+        cfg = json.loads(WA_CONFIG.read_text())
+        for k, v in DEFAULT_CONFIG.items():
+            cfg.setdefault(k, v)
+        return cfg
+    return DEFAULT_CONFIG.copy()
+
+
+def save_config(cfg):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    WA_CONFIG.write_text(json.dumps(cfg, indent=2))
+    os.chmod(WA_CONFIG, 0o600)
+
+
+def setup():
+    """Interactive setup: link WhatsApp account via QR code."""
+    print(f"\n{C['bold']}{C['c']}LASTxOS WhatsApp Setup{C['d']}\n")
+
+    cfg = load_config()
+    owner = input("Enter your WhatsApp number (with country code, e.g. +919876543210): ").strip()
+    if not owner:
+        err("Number is required.")
+        return
+    cfg["owner_number"] = owner
+    cfg["allowed_numbers"] = [owner]
+    save_config(cfg)
+
+    ok(f"Owner: {owner}")
+
+    # Create session directory
+    WA_SESSION.mkdir(parents=True, exist_ok=True)
+
+    # Write the Node.js bridge
+    write_node_bridge()
+
+    print(f"\n{C['y']}Next steps:{C['d']}")
+    print("  1. Open WhatsApp on your phone")
+    print("  2. Go to Settings → Linked Devices → Link a Device")
+    print("  3. Run: lastxos-whatsapp start")
+    print("  4. Scan the QR code with your phone")
+    print("  5. Send a message to your own number (Message yourself)")
+    print("  6. The agent will reply!\n")
+
+
+def write_node_bridge():
+    """Write the Baileys WhatsApp bridge."""
+    bridge_code = '''const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const { Boom } = require('@hapi/boom');
+const pino = require('pino');
+const fs = require('fs');
+const path = require('path');
+const { execSync, spawn } = require('child_process');
+
+const CONFIG_PATH = '/etc/lastxos/whatsapp-config.json';
+const SESSION_PATH = '/etc/lastxos/whatsapp-session';
+
+function loadConfig() {
+    try { return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); }
+    catch { return { owner_number: '', allowed_numbers: [] }; }
+}
+
+async function handleCommand(sock, from, text) {
+    const config = loadConfig();
+    const isAllowed = config.allowed_numbers.some(n => from.includes(n.replace(/[^0-9]/g, '')));
+    if (!isAllowed) {
+        console.log(`Blocked message from unauthorized number: ${from}`);
+        return;
+    }
+
+    console.log(`Command from ${from}: ${text}`);
+
+    // Call the LASTxOS agent
+    try {
+        const result = execSync(
+            `timeout 60 lastxos-agent "${text.replace(/"/g, '\\\\"')}" 2>&1`,
+            { encoding: 'utf8', timeout: 65000 }
+        );
+
+        // Send response back
+        const response = result.slice(0, 4000); // WhatsApp message limit
+        await sock.sendMessage(from, { text: response });
+        console.log(`Response sent to ${from}`);
+    } catch (e) {
+        const errorText = (e.stdout || e.stderr || e.message || 'Error processing command').slice(0, 2000);
+        await sock.sendMessage(from, { text: `Agent error: ${errorText}` });
+    }
+}
+
+async function connectToWhatsApp() {
+    const config = loadConfig();
+    const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
+
+    const sock = makeWASocket({
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        printQRInTerminal: true,
+        browser: ['LASTxOS Agent', 'Chrome', '120.0.0'],
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', (update) => {
+        const { connection, lastDisconnect, qr } = update;
+        if (qr) {
+            console.log('\\nScan this QR code with WhatsApp:');
+            console.log('Settings → Linked Devices → Link a Device\\n');
+        }
+        if (connection === 'close') {
+            const reason = new Boom(lastDisconnect?.error)?.output?.statusCode;
+            if (reason !== DisconnectReason.loggedOut) {
+                console.log('Reconnecting...');
+                setTimeout(connectToWhatsApp, 3000);
+            } else {
+                console.log('Logged out. Run setup again.');
+                process.exit(1);
+            }
+        } else if (connection === 'open') {
+            console.log('WhatsApp connected! The agent is now listening.');
+            console.log('Send a message to your own number (Message yourself) to interact.\\n');
+        }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        if (type !== 'notify') return;
+        for (const msg of messages) {
+            if (!msg.message) continue;
+            if (msg.key.fromMe) continue;
+
+            const text =
+                msg.message.conversation ||
+                msg.message.extendedTextMessage?.text ||
+                msg.message.imageMessage?.caption ||
+                '';
+
+            if (!text) continue;
+
+            const from = msg.key.remoteJid;
+            await handleCommand(sock, from, text);
+        }
+    });
+}
+
+connectToWhatsApp().catch(console.error);
+'''
+
+    node_file = WA_NODE_DIR / "wa-bridge.js"
+    WA_NODE_DIR.mkdir(parents=True, exist_ok=True)
+    node_file.write_text(bridge_code)
+    ok(f"Bridge written to {node_file}")
+
+
+def start():
+    """Start the WhatsApp bridge."""
+    cfg = load_config()
+    if not cfg.get("owner_number"):
+        err("Not configured. Run: lastxos-whatsapp setup")
+        return
+
+    # Write bridge
+    write_node_bridge()
+
+    # Install Baileys if needed
+    node_modules = WA_NODE_DIR / "node_modules"
+    if not node_modules.exists():
+        warn("Installing WhatsApp bridge dependencies...")
+        subprocess.run(
+            ["npm", "install", "--prefix", str(WA_NODE_DIR),
+             "@whiskeysockets/baileys", "@hapi/boom", "pino"],
+            capture_output=True, timeout=120,
+        )
+
+    ok("Starting WhatsApp bridge...")
+    print(f"{C['y']}Scan the QR code with WhatsApp:{C['d']}")
+    print(f"{C['y']}Settings → Linked Devices → Link a Device{C['d']}\n")
+
+    # Run the bridge
+    proc = subprocess.Popen(
+        ["node", str(WA_NODE_DIR / "wa-bridge.js")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    PID_FILE.write_text(str(proc.pid))
+
+    # Stream output
+    try:
+        for line in proc.stdout:
+            print(f"  {line.rstrip()}")
+    except KeyboardInterrupt:
+        proc.terminate()
+        ok("\nWhatsApp bridge stopped.")
+
+
+def stop():
+    """Stop the WhatsApp bridge."""
+    if PID_FILE.exists():
+        pid = int(PID_FILE.read_text().strip())
+        try:
+            os.kill(pid, signal.SIGTERM)
+            ok(f"WhatsApp bridge stopped (pid {pid})")
+        except ProcessLookupError:
+            warn("Bridge was not running.")
+        PID_FILE.unlink()
+    else:
+        warn("No running bridge found.")
+
+
+def status():
+    """Show WhatsApp bridge status."""
+    cfg = load_config()
+    running = PID_FILE.exists() and Path(f"/proc/{PID_FILE.read_text().strip()}").exists()
+
+    print(f"\n{C['bold']}WhatsApp Status{C['d']}")
+    print(f"  Enabled:  {cfg.get('enabled', False)}")
+    print(f"  Owner:    {cfg.get('owner_number', 'not set')}")
+    print(f"  Running:  {'Yes' if running else 'No'}")
+    print(f"  Session:  {'Saved' if WA_SESSION.exists() else 'Not linked'}")
+    print()
+
+
+def set_owner(number):
+    """Set the owner's WhatsApp number."""
+    cfg = load_config()
+    cfg["owner_number"] = number
+    cfg["allowed_numbers"] = [number]
+    cfg["enabled"] = True
+    save_config(cfg)
+    ok(f"Owner set to: {number}")
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS WhatsApp Bridge")
+    ap.add_argument("command", nargs="?", default="status")
+    ap.add_argument("--number", help="Owner WhatsApp number")
+    args = ap.parse_args()
+
+    if args.command == "setup":
+        setup()
+    elif args.command == "start":
+        start()
+    elif args.command == "stop":
+        stop()
+    elif args.command == "status":
+        status()
+    elif args.command == "owner" and args.number:
+        set_owner(args.number)
+    else:
+        print("Usage: lastxos-whatsapp {setup|start|stop|status|owner --number +XX}")

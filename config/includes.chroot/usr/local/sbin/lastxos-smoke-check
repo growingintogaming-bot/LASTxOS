@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+grep -q '^ID=lastxos$' /etc/os-release
+
+if ! grep -q '^Y$' /sys/module/apparmor/parameters/enabled 2>/dev/null; then
+    echo "AppArmor is not enabled" >&2
+    exit 1
+fi
+
+systemctl is-active --quiet ufw.service
+
+if ! grep -q 'APT::Periodic::Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null; then
+    echo "Unattended security updates are not configured" >&2
+    exit 1
+fi
+
+if ! systemctl is-enabled --quiet apt-daily-upgrade.timer 2>/dev/null; then
+    echo "APT upgrade timer is not enabled" >&2
+    exit 1
+fi
+
+test -x /usr/local/bin/lastxos-control-center
+test -x /usr/local/bin/lastxos-doctor
+test -x /usr/local/sbin/lastxos-update
+test -s /etc/calamares/branding/lastxos/branding.desc
+
+if pgrep -x sshd >/dev/null 2>&1; then
+    echo "OpenSSH server must not be running by default" >&2
+    exit 1
+fi
+
+printf '%s\n' "LASTxOS_SMOKE_READY"

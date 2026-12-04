@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo "$0" "$@"
+fi
+
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get -y upgrade
+fwupdmgr refresh --force || true
+fwupdmgr get-updates || true
+needrestart -r a || true
+
+printf '%s\n' "LASTxOS updates completed. Reboot if a kernel or firmware update was installed."

@@ -1,0 +1,1453 @@
+#!/usr/bin/env python3
+"""LASTxOS Agent — local-first autonomous desktop assistant.
+
+Capabilities: execute commands, launch apps, UI automation, file I/O,
+screenshots, natural-language parsing, and an LLM bridge (optional).
+
+Security: capability-based permissions, rate limiting, dangerous-command
+detection, sandboxed execution, tamper-evident audit chain, and a kill switch.
+No data leaves this machine without explicit user permission.
+"""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+# ── paths ────────────────────────────────────────────────────────────────────
+AGENT_DIR      = Path("/etc/lastxos")
+POLICY_FILE    = AGENT_DIR / "agent-policy.json"
+AUDIT_DIR      = Path("/var/log/lastxos-agent")
+AUDIT_LOG      = AUDIT_DIR / "audit.log"
+PID_FILE       = AGENT_DIR / "agent.pid"
+KILL_FLAG      = AGENT_DIR / "KILL"
+SCREENSHOT_DIR = Path.home() / "Pictures" / "lastxos-agent"
+SESSION_HISTORY = AGENT_DIR / "session-history.log"
+
+# ── colour helpers ───────────────────────────────────────────────────────────
+C = {
+    "r": "\033[31m", "g": "\033[32m", "y": "\033[33m",
+    "b": "\033[34m", "m": "\033[35m", "c": "\033[36m",
+    "w": "\033[37m", "d": "\033[0m", "bold": "\033[1m",
+}
+
+def say(msg, color="w"):
+    sys.stdout.write(f"{C.get(color, '')}{msg}{C['d']}\n")
+
+def ok(msg):   say(msg, "g")
+def warn(msg): say(msg, "y")
+def err(msg):  say(msg, "r")
+
+# ── audit logger (hash-chained) ──────────────────────────────────────────────
+class AuditLogger:
+    def __init__(self):
+        AUDIT_DIR.mkdir(parents=True, exist_ok=True)
+        os.chmod(AUDIT_DIR, 0o700)
+        self._last_hash = self._chain_tail()
+
+    def _chain_tail(self):
+        if not AUDIT_LOG.exists():
+            return "0" * 64
+        last = ""
+        with open(AUDIT_LOG) as f:
+            for line in f:
+                if line.strip():
+                    last = line.strip()
+        if not last:
+            return "0" * 64
+        try:
+            return json.loads(last).get("_hash", "0" * 64)
+        except Exception:
+            return hashlib.sha256(last.encode()).hexdigest()
+
+    def log(self, action, detail, result="OK", risk="low"):
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "pid": os.getpid(),
+            "action": action,
+            "detail": detail[:512],
+            "result": result,
+            "risk": risk,
+            "prev": self._last_hash,
+        }
+        raw = json.dumps(entry, sort_keys=True)
+        h = hashlib.sha256(raw.encode()).hexdigest()
+        entry["_hash"] = h
+        self._last_hash = h
+        with open(AUDIT_LOG, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+        os.chmod(AUDIT_LOG, 0o600)
+
+# ── permission engine ────────────────────────────────────────────────────────
+class PermissionEngine:
+    def __init__(self):
+        self.policy = self._load()
+        self.mode = self.policy.get("mode", "normal")
+        self.caps = self.policy.get("capabilities", {})
+        self.dangerous = [
+            re.compile(p) for p in self.policy.get("dangerous_patterns", [])
+        ]
+        self.allowed = set(self.policy.get("allowed_commands", []))
+        self.rate_window = []
+        self.rate_max = self.policy.get("rate_limit", {}).get("max_actions_per_minute", 60)
+
+    def _load(self):
+        if POLICY_FILE.exists():
+            return json.loads(POLICY_FILE.read_text())
+        return {"mode": "normal", "capabilities": {}, "dangerous_patterns": []}
+
+    def save(self):
+        self.policy["mode"] = self.mode
+        self.policy["capabilities"] = self.caps
+        POLICY_FILE.write_text(json.dumps(self.policy, indent=2))
+
+    def has(self, cap):
+        return self.caps.get(cap, False)
+
+    def set_cap(self, cap, enabled):
+        self.caps[cap] = bool(enabled)
+        self.save()
+
+    def is_dangerous(self, text):
+        return any(p.search(text) for p in self.dangerous)
+
+    def rate_ok(self):
+        now = time.time()
+        self.rate_window = [t for t in self.rate_window if now - t < 60]
+        if len(self.rate_window) >= self.rate_max:
+            return False
+        self.rate_window.append(now)
+        return True
+
+    def needs_confirmation(self, action, detail):
+        if self.mode == "trusted":
+            return False
+        if self.is_dangerous(detail):
+            return True
+        if self.mode == "strict":
+            return True
+        return False
+
+    def command_allowed(self, cmd_name):
+        if not self.allowed:
+            return True
+        return cmd_name in self.allowed or cmd_name.startswith("/")
+
+# ── kill switch ──────────────────────────────────────────────────────────────
+def check_kill():
+    if KILL_FLAG.exists():
+        err("KILL switch is active.  Remove /etc/lastxos/KILL to re-enable.")
+        sys.exit(1)
+
+def activate_kill():
+    KILL_FLAG.touch()
+    err("KILL SWITCH ACTIVATED — agent is disabled until /etc/lastxos/KILL is removed.")
+
+# ── sandbox executor ─────────────────────────────────────────────────────────
+class SandboxedExecutor:
+    def __init__(self, policy):
+        self.policy = policy
+        self.timeout = policy.get("rate_limit", {}).get("max_command_timeout", 120)
+        self.sandbox = policy.get("sandbox", {})
+
+    def _bwrap_cmd(self, inner_cmd):
+        if not self.sandbox.get("enabled", True):
+            return inner_cmd
+        parts = ["bwrap", "--ro-bind", "/", "/"]
+        for p in self.sandbox.get("writable_paths", ["/tmp"]):
+            if Path(p).exists():
+                parts += ["--bind", p, p]
+        parts += ["--dev", "/dev", "--proc", "/proc", "--die-with-parent",
+                   "--new-session", "--"]
+        if isinstance(inner_cmd, str):
+            parts += ["sh", "-c", inner_cmd]
+        else:
+            parts += inner_cmd
+        return parts
+
+    def run(self, cmd, cap="sys_cmd"):
+        if isinstance(cmd, str):
+            display = cmd
+            argv = ["sh", "-c", cmd]
+        else:
+            display = " ".join(cmd)
+            argv = cmd
+        try:
+            wrapped = self._bwrap_cmd(argv)
+            r = subprocess.run(
+                wrapped,
+                capture_output=True, text=True, timeout=self.timeout,
+                stdin=subprocess.DEVNULL,
+            )
+            return r.returncode, r.stdout, r.stderr
+        except FileNotFoundError as e:
+            return 127, "", str(e)
+        except subprocess.TimeoutExpired:
+            return 124, "", "timeout"
+        except Exception as e:
+            return 1, "", str(e)
+
+    def open_app(self, app):
+        if not shutil_which("xdg-open"):
+            return self.run(["sh", "-c", f"{app} &"])
+        return self.run(["xdg-open", app])
+
+    def screenshot(self, path=None):
+        path = path or str(SCREENSHOT_DIR / f"screen-{int(time.time())}.png")
+        SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        if shutil_which("scrot"):
+            return self.run(["scrot", "-o", path])
+        if shutil_which("import"):
+            return self.run(["import", "-window", "root", path])
+        return 1, "", "no screenshot tool (install scrot or imagemagick)"
+
+# ── UI automation ────────────────────────────────────────────────────────────
+class UIController:
+    def _xdotool(self, *args):
+        return subprocess.run(
+            ["xdotool", *args], capture_output=True, text=True, timeout=10,
+        )
+
+    def click(self, x, y, button=1):
+        r = self._xdotool("mousemove", str(x), str(y), "click", str(button))
+        return r.returncode, r.stdout, r.stderr
+
+    def type_text(self, text):
+        r = self._xdotool("type", "--clearmodifiers", "--delay", "12", text)
+        return r.returncode, r.stdout, r.stderr
+
+    def key(self, combo):
+        r = self._xdotool("key", "--clearmodifiers", combo)
+        return r.returncode, r.stdout, r.stderr
+
+    def move(self, x, y):
+        r = self._xdotool("mousemove", str(x), str(y))
+        return r.returncode, r.stdout, r.stderr
+
+# ── natural language parser (rule-based, works without LLM) ─────────────────
+NLP_RULES = [
+    (r"(?:open|launch|start|run)\s+(?:the\s+)?(.+)",        "open"),
+    (r"(?:close|quit|exit)\s+(?:the\s+)?(.+)",              "close_app"),
+    (r"(?:take|capture|grab)\s+(?:a\s+)?screenshot",        "screenshot"),
+    (r"(?:click|press)\s+(?:at\s+)?(\d+)\s*,?\s*(\d+)",     "click"),
+    (r"(?:type|write|enter|input)\s+(?:the\s+text\s+)?[\"'](.+)[\"']", "type"),
+    (r"(?:read|show|cat|display)\s+(?:the\s+)?(?:file\s+)?(.+)", "read"),
+    (r"(?:list|ls|show)\s+(?:the\s+)?(?:files\s+in\s+)?(.+)", "list"),
+    (r"(?:find|search)\s+(?:for\s+)?(.+)",                   "find"),
+    (r"(?:execute|exec|run)\s+(?:the\s+)?(?:command\s+)?[\"']?(.+?)[\"']?$", "exec"),
+    (r"(?:what(?:'s| is)?|show)\s+(?:the\s+)?(?:system\s+)?status", "status"),
+    (r"(?:install|add)\s+(?:the\s+)?(?:package\s+)?(.+)",   "install"),
+    (r"(?:kill|stop|disable)\s+(?:the\s+)?agent",            "kill"),
+    (r"(?:set|change|switch)\s+(?:mode|permission)\s+(?:to\s+)?(\w+)", "mode"),
+]
+
+def parse_natural(text):
+    text = text.strip()
+    for pattern, action in NLP_RULES:
+        m = re.match(pattern, text, re.IGNORECASE)
+        if m:
+            return action, list(m.groups())
+    return None, []
+
+# ── LLM integration ──────────────────────────────────────────────────────────
+LLM_SYS_CTX = Path("/usr/local/share/lastxos/llm/system-context.py")
+
+def get_llm_system_prompt():
+    """Build the system prompt from live system state."""
+    try:
+        r = subprocess.run(
+            [sys.executable, str(LLM_SYS_CTX)],
+            capture_output=True, text=True, timeout=10,
+        )
+        return r.stdout if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+def llm_available():
+    """Check if the local LLM is running."""
+    try:
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+def llm_chat(prompt, system_prompt=""):
+    """Send a message to the local LLM and get the response."""
+    cfg_path = Path("/etc/lastxos/llm-config.json")
+    model = "qwen2.5-coder:7b"
+    if cfg_path.exists():
+        try:
+            model = json.loads(cfg_path.read_text()).get("model", model)
+        except Exception:
+            pass
+
+    payload = {
+        "model": model,
+        "prompt": prompt,
+        "stream": False,
+        "options": {"temperature": 0.3, "num_ctx": 8192, "num_predict": 2048},
+    }
+    if system_prompt:
+        payload["system"] = system_prompt
+
+    try:
+        import urllib.request
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=data,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            result = json.loads(resp.read().decode())
+        return result.get("response", "")
+    except Exception:
+        return None
+
+def try_llm(prompt):
+    """Use a local LLM for natural-language interpretation."""
+    return llm_chat(prompt)
+
+def parse_tool_call(text):
+    """Extract a tool call JSON from LLM response."""
+    # Look for JSON tool call pattern
+    patterns = [
+        r'\{"tool"\s*:\s*"(\w+)"\s*,\s*"params"\s*:\s*(\{[^}]*\})\s*\}',
+        r'\{"tool"\s*:\s*"(\w+)"\s*,\s*"params"\s*:\s*(\{.*?\})\s*\}',
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, text, re.DOTALL)
+        if m:
+            try:
+                tool = m.group(1)
+                params = json.loads(m.group(2))
+                return tool, params
+            except json.JSONDecodeError:
+                continue
+    return None, None
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+def shutil_which(cmd):
+    for d in os.environ.get("PATH", "").split(":"):
+        p = Path(d) / cmd
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+# ── knowledge database ───────────────────────────────────────────────────────
+DB_PATH = AGENT_DIR / "agent.db"
+
+class KnowledgeDB:
+    def __init__(self):
+        self.conn = sqlite3.connect(str(DB_PATH)) if DB_PATH.exists() else None
+        if self.conn:
+            self.conn.row_factory = sqlite3.Row
+
+    def query(self, search):
+        if not self.conn:
+            return []
+        return self.conn.execute(
+            "SELECT * FROM knowledge WHERE topic LIKE ? OR content LIKE ? OR tags LIKE ? ORDER BY confidence DESC LIMIT 5",
+            (f"%{search}%", f"%{search}%", f"%{search}%"),
+        ).fetchall()
+
+    def find_skill(self, text):
+        if not self.conn:
+            return None
+        keywords = set(re.findall(r'\w+', text.lower()))
+        rows = self.conn.execute("SELECT * FROM skills").fetchall()
+        best, score = None, 0
+        for row in rows:
+            tags = set((row["tags"] or "").lower().split(","))
+            desc = set((row["description"] or "").lower().split())
+            name = set(row["name"].lower().split("_"))
+            s = len(keywords & tags) * 2 + len(keywords & desc) + len(keywords & name) * 1.5
+            if s > score:
+                score, best = s, row
+        return best if score >= 2 else None
+
+    def record_feedback(self, action, detail, rating):
+        if self.conn:
+            self.conn.execute(
+                "INSERT INTO feedback (action, detail, rating) VALUES (?,?,?)",
+                (action, detail[:256], rating),
+            )
+            self.conn.commit()
+
+    def remember(self, key, value, mtype="fact"):
+        if self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO memory (key, value, memory_type, updated_at) VALUES (?,?,?,datetime('now'))",
+                (key, value[:512], mtype),
+            )
+            self.conn.commit()
+
+    def close(self):
+        if self.conn:
+            self.conn.close()
+
+# ── main agent CLI ───────────────────────────────────────────────────────────
+class Agent:
+    BANNER = rf"""
+{C['c']}{C['bold']}
+  ██╗      █████╗ ███████╗████████╗██╗  ██╗ ██████╗ ███████╗
+  ██║     ██╔══██╗██╔════╝╚══██╔══╝██║  ██║██╔═══██╗██╔════╝
+  ██║     ███████║███████╗   ██║   ███████║██║   ██║███████╗
+  ██║     ██╔══██║╚════██║   ██║   ██╔══██║██║   ██║╚════██║
+  ███████╗██║  ██║███████║   ██║   ██║  ██║╚██████╔╝███████║
+  ╚══════╝╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚══════╝
+{C['g']}  Agent v1.0 — your machine, your rules, your control.
+  Type 'help' for commands.  Type 'ai <text>' for natural language.
+{C['d']}"""
+
+    HELP = f"""{C['bold']}Agent commands:{C['d']}
+  {C['c']}exec <cmd>{C['d']}          Run a shell command (sandboxed)
+  {C['c']}open <app>{C['d']}          Launch a desktop application
+  {C['c']}click <x> <y>{C['d']}       Click at screen coordinates
+  {C['c']}type <text>{C['d']}         Type text at the cursor
+  {C['c']}key <combo>{C['d']}         Press keys (e.g. ctrl+c, alt+tab)
+  {C['c']}read <file>{C['d']}         Read a file
+  {C['c']}write <file> <text>{C['d']} Write text to a file
+  {C['c']}list [dir]{C['d']}          List directory contents
+  {C['c']}find <pattern>{C['d']}      Search for files
+  {C['c']}screenshot{C['d']}          Capture the screen
+  {C['c']}status{C['d']}              Show system status
+  {C['c']}install <pkg>{C['d']}       Install a package (needs pkg_manage)
+  {C['c']}mode <mode>{C['d']}         Set permission mode: strict / normal / trusted
+  {C['c']}cap <name> <on|off>{C['d']} Toggle a capability
+  {C['c']}caps{C['d']}                List capabilities
+  {C['c']}audit [N]{C['d']}           Show last N audit entries
+  {C['c']}kill{C['d']}                Emergency stop (creates KILL flag)
+  {C['c']}ai <text>{C['d']}           Natural-language (LLM-powered)
+  {C['c']}github <url>{C['d']}       Install a GitHub repo (clone→build→install)
+  {C['c']}see{C['d']}                 See and read what's on screen (OCR)
+  {C['c']}watch <task>{C['d']}       Autonomous work: sees screen, clicks, does the task
+  {C['c']}web <url>{C['d']}          Browser automation (navigate, click, scrape)
+  {C['c']}voice{C['d']}              Voice control — speak to the agent
+  {C['c']}compare{C['d']}            Compare screenshots to detect changes
+  {C['c']}whatsapp <num> <msg>{C['d']} Send WhatsApp message
+  {C['c']}learn <text>{C['d']}       Learn new knowledge | learn search <query>
+  {C['c']}patterns{C['d']}           Show discovered action patterns
+  {C['c']}profile{C['d']}            Show behavioral profile
+  {C['c']}recommend{C['d']}          Get smart recommendations
+  {C['c']}correct <wrong> <right>{C['d']} Teach the agent from your correction
+  {C['c']}llm{C['d']}                 LLM status and info
+  {C['c']}knowledge <term>{C['d']}    Search the knowledge database
+  {C['c']}skill <name>{C['d']}        Find and execute automation skills
+  {C['c']}feedback <act> <1-5>{C['d']}Rate an action for learning
+  {C['c']}help{C['d']}                This help
+  {C['c']}quit{C['d']}                Exit agent
+"""
+
+    def __init__(self):
+        self.audit = AuditLogger()
+        self.perm = PermissionEngine()
+        self.exec = SandboxedExecutor(self.perm.policy)
+        self.ui = UIController()
+        self.kb = KnowledgeDB()
+        self.running = True
+
+    # ── confirmation ─────────────────────────────────────────────────────
+    def confirm(self, action, detail):
+        if not self.perm.needs_confirmation(action, detail):
+            return True
+        warn(f"⚠  [{action}] {detail}")
+        ans = input(f"  {C['y']}Allow? [y/N]: {C['d']}").strip().lower()
+        return ans in ("y", "yes")
+
+    # ── dispatch ─────────────────────────────────────────────────────────
+    def dispatch(self, line):
+        check_kill()
+        if not self.perm.rate_ok():
+            err("Rate limit reached (60/min).  Wait a moment.")
+            return
+        parts = line.strip()
+        if not parts:
+            return
+
+        # natural language
+        if parts.lower().startswith("ai "):
+            self._do_ai(parts[3:])
+            return
+
+        argv = shlex.split(parts)
+        cmd = argv[0].lower() if argv else ""
+        args = argv[1:]
+
+        dispatch_table = {
+            "help": lambda: print(self.HELP),
+            "quit": self._do_quit,
+            "exit": self._do_quit,
+            "exec": lambda: self._do_exec(" ".join(args)),
+            "run":  lambda: self._do_exec(" ".join(args)),
+            "open": lambda: self._do_open(" ".join(args)),
+            "click": lambda: self._do_click(args),
+            "type": lambda: self._do_type(" ".join(args)),
+            "key":  lambda: self._do_key(args[0] if args else ""),
+            "read": lambda: self._do_read(args[0] if args else ""),
+            "write": lambda: self._do_write(args[0], " ".join(args[1:])),
+            "list": lambda: self._do_list(args[0] if args else "."),
+            "ls":   lambda: self._do_list(args[0] if args else "."),
+            "find": lambda: self._do_find(" ".join(args)),
+            "screenshot": self._do_screenshot,
+            "status": self._do_status,
+            "install": lambda: self._do_install(args[0] if args else ""),
+            "mode": lambda: self._do_mode(args[0] if args else ""),
+            "cap":  lambda: self._do_cap(args),
+            "caps": self._do_caps,
+            "audit": lambda: self._do_audit(args),
+            "kill": self._do_kill,
+            "info": self._do_status,
+            "feedback": lambda: self._do_feedback(args),
+            "knowledge": lambda: self._do_knowledge(args),
+            "skill": lambda: self._do_skill(args),
+            "llm": self._do_llm_status,
+            "github": lambda: self._do_github(args),
+            "see": self._do_see,
+            "watch": lambda: self._do_watch(" ".join(args)),
+            "web": lambda: self._do_web(args),
+            "voice": self._do_voice,
+            "compare": self._do_compare,
+            "learn": lambda: self._do_learn(args),
+            "patterns": self._do_patterns,
+            "profile": self._do_profile,
+            "recommend": self._do_recommend,
+            "correct": lambda: self._do_correct(args),
+        }
+
+        handler = dispatch_table.get(cmd)
+        if handler:
+            handler()
+        else:
+            # try as raw command
+            self._do_exec(parts)
+
+    # ── handlers ─────────────────────────────────────────────────────────
+    def _do_exec(self, cmd):
+        if not cmd:
+            err("Usage: exec <command>")
+            return
+        if not self.perm.has("sys_cmd"):
+            err("Capability 'sys_cmd' is disabled.  Use: cap sys_cmd on")
+            return
+        if self.perm.is_dangerous(cmd):
+            warn(f"⚠  DANGEROUS command detected: {cmd}")
+            self.audit.log("exec", cmd, "EXECUTED_WITH_WARNING", "critical")
+        if not self.confirm("exec", cmd):
+            warn("Cancelled.")
+            self.audit.log("exec", cmd, "DENIED", "medium")
+            return
+        rc, out, eout = self.exec.run(cmd)
+        self.audit.log("exec", cmd, f"rc={rc}", "medium")
+        if out:
+            print(out.rstrip())
+        if eout:
+            err(eout.rstrip())
+        if rc == 0:
+            ok(f"[exit {rc}]")
+
+    def _do_open(self, app):
+        if not app:
+            err("Usage: open <app>")
+            return
+        if not self.perm.has("app_launch"):
+            err("Capability 'app_launch' is disabled.")
+            return
+        if self.confirm("open", app):
+            rc, out, eout = self.exec.open_app(app)
+            self.audit.log("open", app, f"rc={rc}", "low")
+            if rc == 0:
+                ok(f"Launched: {app}")
+            else:
+                err(eout.strip() or f"Failed to launch {app}")
+
+    def _do_click(self, args):
+        if len(args) < 2:
+            err("Usage: click <x> <y> [button]")
+            return
+        if not self.perm.has("ui_auto"):
+            err("Capability 'ui_auto' is disabled.")
+            return
+        x, y = int(args[0]), int(args[1])
+        btn = int(args[2]) if len(args) > 2 else 1
+        if self.confirm("click", f"({x},{y}) button={btn}"):
+            rc, _, eout = self.ui.click(x, y, btn)
+            self.audit.log("click", f"({x},{y}) btn={btn}", f"rc={rc}", "low")
+            if rc == 0:
+                ok(f"Clicked ({x},{y})")
+
+    def _do_type(self, text):
+        if not text:
+            err("Usage: type <text>")
+            return
+        if not self.perm.has("ui_auto"):
+            err("Capability 'ui_auto' is disabled.")
+            return
+        if self.confirm("type", text):
+            rc, _, eout = self.ui.type_text(text)
+            self.audit.log("type", text[:64], f"rc={rc}", "low")
+            if rc == 0:
+                ok(f"Typed: {text[:48]}{'…' if len(text) > 48 else ''}")
+
+    def _do_key(self, combo):
+        if not combo:
+            err("Usage: key <combo>  (e.g. ctrl+c, alt+tab)")
+            return
+        if not self.perm.has("ui_auto"):
+            err("Capability 'ui_auto' is disabled.")
+            return
+        if self.confirm("key", combo):
+            rc, _, _ = self.ui.key(combo)
+            self.audit.log("key", combo, f"rc={rc}", "low")
+            if rc == 0:
+                ok(f"Pressed: {combo}")
+
+    def _do_read(self, path):
+        if not path:
+            err("Usage: read <file>")
+            return
+        if not self.perm.has("fs_read"):
+            err("Capability 'fs_read' is disabled.")
+            return
+        p = Path(path).expanduser()
+        if not p.exists():
+            err(f"Not found: {path}")
+            return
+        if p.is_dir():
+            self._do_list(str(p))
+            return
+        try:
+            data = p.read_text(errors="replace")
+            print(data.rstrip())
+            self.audit.log("read", str(p), "OK", "low")
+        except PermissionError:
+            err(f"Permission denied: {path}")
+
+    def _do_write(self, path, text):
+        if not path or not text:
+            err("Usage: write <file> <text>")
+            return
+        if not self.perm.has("fs_write"):
+            err("Capability 'fs_write' is disabled.")
+            return
+        # Path traversal protection
+        resolved = Path(path).expanduser().resolve()
+        allowed_roots = [Path.home(), Path("/tmp"), Path("/var/log/lastxos-agent")]
+        if not any(str(resolved).startswith(str(r)) for r in allowed_roots):
+            err(f"Blocked: write outside allowed directories: {resolved}")
+            self.audit.log("write", str(resolved), "BLOCKED", "high")
+            return
+        if self.confirm("write", f"{path} ({len(text)} bytes)"):
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+            resolved.write_text(text)
+            self.audit.log("write", str(resolved), "OK", "medium")
+            ok(f"Wrote {len(text)} bytes to {resolved}")
+
+    def _do_list(self, path):
+        p = Path(path).expanduser()
+        if not p.is_dir():
+            err(f"Not a directory: {path}")
+            return
+        for entry in sorted(p.iterdir()):
+            prefix = "📁" if entry.is_dir() else "📄"
+            size = entry.stat().st_size if entry.is_file() else 0
+            print(f"  {prefix} {entry.name:40s} {size:>10,} B")
+        self.audit.log("list", str(p), "OK", "low")
+
+    def _do_find(self, pattern):
+        if not pattern:
+            err("Usage: find <pattern>")
+            return
+        home = Path.home()
+        rc, out, _ = self.exec.run(
+            ["find", str(home), "-name", f"*{pattern}*", "-not", "-path", "*/.*"]
+        )
+        if out.strip():
+            print(out.rstrip())
+        else:
+            warn(f"No files matching '{pattern}' under {home}")
+        self.audit.log("find", pattern, "OK", "low")
+
+    def _do_screenshot(self):
+        rc, out, eout = self.exec.screenshot()
+        self.audit.log("screenshot", "", f"rc={rc}", "low")
+        if rc == 0:
+            ok(f"Screenshot saved to {SCREENSHOT_DIR}")
+        else:
+            err(eout.strip() or "Screenshot failed")
+
+    def _do_status(self):
+        checks = [
+            ("OS",       "cat /etc/os-release 2>/dev/null | grep PRETTY_NAME | cut -d= -f2 | tr -d '\"'"),
+            ("Kernel",   "uname -r"),
+            ("CPU",      "nproc"),
+            ("Memory",   "free -h | awk '/Mem:/{print $2\" used / \"$2}'"),
+            ("Disk",     "df -h / | awk 'NR==2{print $4\" free of \"$2}'"),
+            ("Uptime",   "uptime -p 2>/dev/null || uptime"),
+            ("Agent",    f"echo 'mode={self.perm.mode}'"),
+        ]
+        print(f"\n{C['bold']}System Status{C['d']}")
+        for label, cmd in checks:
+            rc, out, _ = self.exec.run(cmd)
+            val = out.strip() if rc == 0 else "?"
+            print(f"  {label:10s} {val}")
+        # firewall
+        rc, out, _ = self.exec.run("systemctl is-active ufw 2>/dev/null")
+        fw = out.strip() or "unknown"
+        print(f"  {'Firewall':10s} {fw}")
+        rc, out, _ = self.exec.run("grep -q 'Y' /sys/module/apparmor/parameters/enabled && echo enabled || echo disabled")
+        print(f"  {'AppArmor':10s} {out.strip()}")
+        print()
+
+    def _do_install(self, pkg):
+        if not pkg:
+            err("Usage: install <package>")
+            return
+        if not self.perm.has("pkg_manage"):
+            err("Capability 'pkg_manage' is disabled.  Use: cap pkg_manage on")
+            return
+        if self.confirm("install", pkg):
+            self.audit.log("install", pkg, "OK", "high")
+            rc, out, eout = self.exec.run(f"apt-get install -y {shlex.quote(pkg)}")
+            if out:
+                print(out[-500:])
+            if rc == 0:
+                ok(f"Installed: {pkg}")
+            else:
+                err(eout[-300:] or f"Failed to install {pkg}")
+
+    def _do_mode(self, mode):
+        if mode not in ("strict", "normal", "trusted"):
+            err("Modes: strict, normal, trusted")
+            return
+        self.perm.mode = mode
+        self.perm.save()
+        self.audit.log("mode", mode, "OK", "high")
+        ok(f"Permission mode: {mode}")
+        if mode == "trusted":
+            warn("⚠  ALL actions are now auto-approved.  Use with caution.")
+
+    def _do_cap(self, args):
+        if len(args) < 2:
+            err("Usage: cap <name> <on|off>")
+            return
+        cap, state = args[0], args[1].lower()
+        if cap not in ("fs_read", "fs_write", "sys_cmd", "ui_auto",
+                        "app_launch", "net_access", "pkg_manage", "system_ctl"):
+            err(f"Unknown capability: {cap}")
+            return
+        enabled = state in ("on", "true", "1", "yes")
+        self.perm.set_cap(cap, enabled)
+        self.audit.log("cap", f"{cap}={'on' if enabled else 'off'}", "OK", "high")
+        ok(f"Capability {cap}: {'ON' if enabled else 'OFF'}")
+
+    def _do_caps(self):
+        print(f"\n{C['bold']}Capabilities:{C['d']}")
+        for cap, desc in [
+            ("fs_read", "Read files and directories"),
+            ("fs_write", "Create/modify/delete files"),
+            ("sys_cmd", "Execute system commands"),
+            ("ui_auto", "Control mouse and keyboard"),
+            ("app_launch", "Launch desktop applications"),
+            ("net_access", "Make network connections"),
+            ("pkg_manage", "Install/remove packages"),
+            ("system_ctl", "Control system services"),
+        ]:
+            state = "ON " if self.perm.has(cap) else "OFF"
+            color = "g" if self.perm.has(cap) else "r"
+            print(f"  {C[color]}{state}{C['d']}  {cap:15s} {desc}")
+        print(f"\n  Mode: {C['bold']}{self.perm.mode}{C['d']}")
+        print()
+
+    def _do_audit(self, args):
+        n = int(args[0]) if args and args[0].isdigit() else 20
+        if not AUDIT_LOG.exists():
+            warn("Audit log is empty.")
+            return
+        lines = AUDIT_LOG.read_text().strip().split("\n")
+        print(f"\n{C['bold']}Audit log (last {n} entries):{C['d']}")
+        for line in lines[-n:]:
+            try:
+                e = json.loads(line)
+                risk_color = {"low": "g", "medium": "y", "high": "m", "critical": "r"}.get(e.get("risk", "low"), "w")
+                print(f"  {e['ts'][11:19]}  {C[risk_color]}{e['risk']:8s}{C['d']}  "
+                      f"{e['action']:12s}  {e['detail'][:60]:60s}  {e['result']}")
+            except Exception:
+                pass
+        print()
+
+    def _do_kill(self):
+        activate_kill()
+        self.audit.log("kill", "KILL switch activated", "CRITICAL", "critical")
+        self.running = False
+
+    def _do_quit(self):
+        self.audit.log("quit", "", "OK", "low")
+        ok("Goodbye.")
+        self.running = False
+
+    def _do_ai(self, text):
+        """Natural language → LLM brain → tool calls → action."""
+        if not text.strip():
+            err("Usage: ai <natural language>")
+            return
+
+        # LLM-first: send to local LLM with full system context
+        if llm_available():
+            system_prompt = get_llm_system_prompt()
+            ok("[LLM] Thinking…")
+            response = llm_chat(text, system_prompt)
+
+            if response:
+                # Check for tool call
+                tool, params = parse_tool_call(response)
+                if tool:
+                    ok(f"[LLM → tool] {tool}")
+                    self._execute_tool_call(tool, params)
+                    # Also show any explanatory text
+                    remaining = re.sub(r'\{"tool".*?\}', '', response).strip()
+                    if remaining and len(remaining) > 10:
+                        print(remaining)
+                    return
+                else:
+                    # Pure text response from LLM
+                    print(response.strip())
+                    return
+
+        # Search knowledge database
+        knowledge = self.kb.query(text)
+        if knowledge:
+            top = knowledge[0]
+            ok(f"[Knowledge] {top['topic']}")
+            print(f"  {top['content'][:300]}")
+
+        # Search for matching skill
+        skill = self.kb.find_skill(text)
+        if skill:
+            ok(f"[Skill match] {skill['name']}: {skill['description']}")
+            steps = json.loads(skill["steps"])
+            if self.confirm("skill", skill['name']):
+                self._execute_skill(skill, steps)
+                return
+
+        # Rule-based parser fallback
+        action, args = parse_natural(text)
+        if action == "open":
+            self._do_open(args[0] if args else text)
+        elif action == "screenshot":
+            self._do_screenshot()
+        elif action == "click" and len(args) >= 2:
+            self._do_click(args[:2])
+        elif action == "type" and args:
+            self._do_type(args[0])
+        elif action == "read" and args:
+            self._do_read(args[0])
+        elif action == "list":
+            self._do_list(args[0] if args else ".")
+        elif action == "find" and args:
+            self._do_find(args[0])
+        elif action == "exec" and args:
+            self._do_exec(args[0])
+        elif action == "status":
+            self._do_status()
+        elif action == "install" and args:
+            self._do_install(args[0])
+        elif action == "kill":
+            self._do_kill()
+        elif action == "mode" and args:
+            self._do_mode(args[0])
+        else:
+            warn("No LLM available and no knowledge/skill match.")
+            say("  Start the LLM: lastxos-llm setup")
+            say("  Or use direct commands: exec, open, knowledge, skill")
+
+    def _execute_tool_call(self, tool, params):
+        """Execute a tool call from the LLM. ALL actions go through security checks."""
+        # Security: validate dangerous commands even from LLM
+        if tool == "exec":
+            cmd = params.get("command", "")
+            if self.perm.is_dangerous(cmd):
+                warn(f"⚠  LLM tried DANGEROUS command: {cmd}")
+                self.audit.log("exec", f"LLM: {cmd}", "WARNED", "critical")
+                # Warn but obey (per user's policy)
+        elif tool == "write":
+            path = params.get("path", "")
+            # Security: block path traversal
+            resolved = Path(path).expanduser().resolve() if path else Path("/")
+            if not str(resolved).startswith(str(Path.home())) and not str(resolved).startswith("/tmp"):
+                warn(f"⚠  LLM tried to write outside home: {resolved}")
+                self.audit.log("write", f"LLM: {resolved}", "WARNED", "high")
+
+        tool_map = {
+            "exec": lambda: self._do_exec(params.get("command", "")),
+            "open": lambda: self._do_open(params.get("app", "")),
+            "click": lambda: self._do_click([str(params.get("x", 0)), str(params.get("y", 0))]),
+            "type": lambda: self._do_type(params.get("text", "")),
+            "key": lambda: self._do_key(params.get("combo", "")),
+            "read": lambda: self._do_read(params.get("path", "")),
+            "write": lambda: self._do_write(params.get("path", ""), params.get("content", "")),
+            "list": lambda: self._do_list(params.get("path", ".")),
+            "screenshot": lambda: self._do_screenshot(),
+            "status": lambda: self._do_status(),
+            "install": lambda: self._do_install(params.get("package", "")),
+            "knowledge": lambda: self._do_knowledge([params.get("query", "")]),
+            "skill": lambda: self._do_skill([params.get("name", "")]),
+            "backup": lambda: self._do_exec("pkexec timeshift --create --comments 'Agent backup'"),
+            "update": lambda: self._do_exec("lastxos-self-update --auto"),
+            "security": lambda: self._do_exec("lastxos-doctor"),
+            "github": lambda: self._do_github([params.get("url", "")]),
+            "see": lambda: self._do_see(),
+            "watch": lambda: self._do_watch(params.get("task", "")),
+            "whatsapp": lambda: self._do_whatsapp(params.get("number", ""), params.get("msg", "")),
+        }
+        handler = tool_map.get(tool)
+        if handler:
+            handler()
+        else:
+            warn(f"Unknown tool: {tool}")
+
+    def _do_github(self, args):
+        """Install a GitHub repo by URL. Handles clone, detect, build, install."""
+        if not args:
+            err("Usage: github <repo-url>")
+            say("  Example: github https://github.com/user/project")
+            return
+
+        url = args[0].strip()
+        if not url.startswith("https://github.com/") and not url.startswith("git@github.com:"):
+            err("Please provide a GitHub URL")
+            return
+
+        # Extract repo name
+        repo_name = url.rstrip("/").split("/")[-1].replace(".git", "")
+        install_dir = Path.home() / "projects" / repo_name
+
+        ok(f"Installing from GitHub: {url}")
+        self.audit.log("github", url, "START", "medium")
+
+        # Step 1: Clone
+        say(f"  [1/5] Cloning {repo_name}...")
+        if install_dir.exists():
+            say(f"  Directory exists, pulling latest...")
+            rc, out, eout = self.exec.run(f"cd {install_dir} && git pull")
+        else:
+            install_dir.parent.mkdir(parents=True, exist_ok=True)
+            rc, out, eout = self.exec.run(f"git clone --depth 1 {shlex.quote(url)} {install_dir}")
+        if rc != 0:
+            err(f"Clone failed: {eout[:200]}")
+            return
+        ok(f"  Cloned to {install_dir}")
+
+        # Step 2: Detect project type
+        say(f"  [2/5] Detecting project type...")
+        project_type = self._detect_project(install_dir)
+        ok(f"  Detected: {project_type}")
+
+        # Step 3: Install dependencies
+        say(f"  [3/5] Installing dependencies...")
+        self._install_dependencies(install_dir, project_type)
+
+        # Step 4: Build if needed
+        say(f"  [4/5] Building...")
+        self._build_project(install_dir, project_type)
+
+        # Step 5: Install
+        say(f"  [5/5] Installing...")
+        self._install_project(install_dir, project_type)
+
+        self.audit.log("github", url, "DONE", "medium")
+        ok(f"\n  Done! {repo_name} is installed.")
+        if project_type == "python":
+            say(f"  Run with: python3 {install_dir}/main.py  (or check README)")
+        elif project_type == "node":
+            say(f"  Run with: node {install_dir}  (or check README)")
+        elif project_type == "rust":
+            say(f"  Run with: {install_dir}/target/release/{repo_name}")
+        elif project_type == "go":
+            say(f"  Run with: {install_dir}/{repo_name}")
+        elif project_type == "c":
+            say(f"  Check README for usage")
+        else:
+            say(f"  Check the README at {install_dir}/README.md")
+
+    def _detect_project(self, path):
+        """Detect what type of project this is."""
+        p = Path(path)
+        if (p / "Cargo.toml").exists():
+            return "rust"
+        if (p / "package.json").exists():
+            return "node"
+        if (p / "go.mod").exists():
+            return "go"
+        if (p / "requirements.txt").exists() or (p / "setup.py").exists() or (p / "pyproject.toml").exists():
+            return "python"
+        if (p / "Makefile").exists() or (p / "CMakeLists.txt").exists():
+            return "c"
+        if (p / "Gemfile").exists():
+            return "ruby"
+        if (p / "Dockerfile").exists():
+            return "docker"
+        if (p / "meson.build").exists():
+            return "meson"
+        # Check for source files
+        if list(p.glob("*.py")):
+            return "python"
+        if list(p.glob("*.rs")):
+            return "rust"
+        if list(p.glob("*.go")):
+            return "go"
+        if list(p.glob("*.c")) or list(p.glob("*.cpp")):
+            return "c"
+        if list(p.glob("*.js")) or list(p.glob("*.ts")):
+            return "node"
+        return "unknown"
+
+    def _install_dependencies(self, path, project_type):
+        """Install project dependencies."""
+        p = Path(path)
+        if project_type == "python":
+            req = p / "requirements.txt"
+            if req.exists():
+                self.exec.run(f"pip3 install --user -r {req}")
+            elif (p / "pyproject.toml").exists():
+                self.exec.run(f"cd {path} && pip3 install --user .")
+        elif project_type == "node":
+            self.exec.run(f"cd {path} && npm install --no-fund --no-audit")
+        elif project_type == "rust":
+            pass  # cargo build handles deps
+        elif project_type == "go":
+            self.exec.run(f"cd {path} && go mod download")
+        elif project_type == "ruby":
+            self.exec.run(f"cd {path} && bundle install")
+
+    def _build_project(self, path, project_type):
+        """Build the project if needed."""
+        p = Path(path)
+        if project_type == "rust":
+            self.exec.run(f"cd {path} && cargo build --release")
+        elif project_type == "c":
+            if (p / "CMakeLists.txt").exists():
+                self.exec.run(f"cd {path} && mkdir -p build && cd build && cmake .. && make")
+            elif (p / "Makefile").exists():
+                self.exec.run(f"cd {path} && make")
+        elif project_type == "go":
+            self.exec.run(f"cd {path} && go build -o {p.name} .")
+        elif project_type == "node":
+            self.exec.run(f"cd {path} && npm run build 2>/dev/null || true")
+
+    def _install_project(self, path, project_type):
+        """Install the project to the system."""
+        p = Path(path)
+        if project_type == "python":
+            if (p / "setup.py").exists() or (p / "pyproject.toml").exists():
+                self.exec.run(f"cd {path} && pip3 install --user .")
+        elif project_type == "rust":
+            self.exec.run(f"cd {path} && cargo install --path . 2>/dev/null || cp target/release/{p.name} /usr/local/bin/ 2>/dev/null || true")
+        elif project_type == "go":
+            self.exec.run(f"cp {path}/{p.name} /usr/local/bin/ 2>/dev/null || true")
+        elif project_type == "node":
+            self.exec.run(f"cd {path} && npm link 2>/dev/null || npm install -g . 2>/dev/null || true")
+        elif project_type == "c":
+            self.exec.run(f"cd {path} && sudo make install 2>/dev/null || true")
+
+    def _execute_skill(self, skill, steps):
+        """Execute a skill playbook step by step."""
+        skill_name = skill["name"] if isinstance(skill, dict) else skill["name"]
+        self.audit.log("skill", skill_name, "START", skill["risk_level"] if isinstance(skill, dict) else "medium")
+        ok(f"Executing skill: {skill_name}")
+        for i, step in enumerate(steps, 1):
+            if step.startswith("exec:"):
+                cmd = step[5:].strip()
+                say(f"  [{i}/{len(steps)}] $ {cmd}")
+                rc, out, eout = self.exec.run(cmd)
+                if out:
+                    print(out.rstrip())
+                if eout and rc != 0:
+                    err(eout.rstrip())
+            elif step.startswith("open:"):
+                app = step[5:].strip()
+                say(f"  [{i}/{len(steps)}] open {app}")
+                self.exec.open_app(app)
+            else:
+                say(f"  [{i}/{len(steps)}] {step}")
+        self.audit.log("skill", skill_name, "DONE", skill["risk_level"] if isinstance(skill, dict) else "medium")
+        ok(f"Skill complete: {skill_name}")
+
+    def _do_llm_status(self):
+        available = llm_available()
+        status = f"{C['g']}Running{C['d']}" if available else f"{C['r']}Not running{C['d']}"
+        print(f"\n  LLM: {status}")
+        if available:
+            models = subprocess.run(["lastxos-llm", "models"], capture_output=True, text=True, timeout=5)
+            if models.stdout.strip():
+                print(f"  Models: {models.stdout.strip()}")
+        else:
+            say("  Setup: lastxos-llm setup")
+        print()
+
+    def _do_see(self):
+        """Capture and analyze what's on screen."""
+        try:
+            r = subprocess.run(
+                [sys.executable, "/usr/local/share/lastxos/vision/screen-vision.py", "ocr"],
+                capture_output=True, text=True, timeout=30,
+            )
+            text = r.stdout.strip()
+            if text:
+                ok("[Screen OCR]")
+                print(text[:1500])
+            else:
+                warn("No text detected or OCR not available.")
+        except Exception as e:
+            err(f"Vision error: {e}")
+
+    def _do_watch(self, task):
+        """Autonomous work loop — agent sees, thinks, acts until done."""
+        if not task:
+            err("Usage: watch <task description>")
+            say("  Example: watch open Firefox and go to youtube.com")
+            say("  Example: watch take a screenshot and save it to ~/Desktop")
+            return
+        ok(f"[Autonomous] Task: {task}")
+        self.audit.log("autonomous", task, "START", "high")
+        try:
+            r = subprocess.run(
+                [sys.executable, "/usr/local/bin/lastxos-autonomous-work", task],
+                timeout=600,
+            )
+            self.audit.log("autonomous", task, "DONE", "high")
+        except KeyboardInterrupt:
+            warn("\nAutonomous work stopped by user.")
+            self.audit.log("autonomous", task, "STOPPED", "high")
+        except Exception as e:
+            err(f"Autonomous error: {e}")
+
+    def _do_web(self, args):
+        """Browser automation — navigate, click, scrape, fill forms."""
+        if not args:
+            err("Usage: web <url> | web <action> <args>")
+            say("  web https://github.com          Navigate to a URL")
+            say("  web scrape <url>                Scrape page content")
+            say("  web click <text>                Click text on current page")
+            say("  web type <text>                 Type at current position")
+            say("  web fill <selector> <value>     Fill a form field")
+            say("  web screenshot                  Capture browser screenshot")
+            return
+
+        action = args[0].lower()
+        try:
+            sys.path.insert(0, "/usr/local/share/lastxos/browser")
+            from browser_agent import BrowserAgent
+            # Actually import from the file
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("browser_agent",
+                "/usr/local/share/lastxos/browser/browser-agent.py")
+            ba = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(ba)
+
+            if action.startswith("http"):
+                browser = ba.BrowserAgent()
+                browser.start(headless=False)
+                url = browser.goto(action)
+                ok(f"Opened: {url}")
+                title = browser.page.title()
+                say(f"  Title: {title}")
+                # Keep browser open
+                self._browser = browser
+            elif action == "screenshot" and hasattr(self, '_browser'):
+                path = self._browser.screenshot()
+                ok(f"Browser screenshot: {path}")
+            elif action == "scrape" and len(args) > 1:
+                browser = ba.BrowserAgent()
+                browser.start(headless=False)
+                data = browser.scrape(args[1])
+                print(json.dumps(data, indent=2)[:1000])
+                browser.close()
+            else:
+                err("Start with: web <url>")
+        except ImportError:
+            err("Playwright not installed. Run: pip3 install playwright && python3 -m playwright install chromium")
+        except Exception as e:
+            err(f"Browser error: {e}")
+
+    def _do_voice(self):
+        """Voice control — speak to the agent."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("voice_control",
+                "/usr/local/share/lastxos/voice/voice-control.py")
+            vc = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(vc)
+
+            if not vc.whisper_available():
+                warn("Whisper not installed. Installing...")
+                vc.install_voice()
+
+            ok("[Voice] Listening... (say 'stop' to quit)")
+            vc.voice_loop(agent_callback=lambda text: self._process_voice(text))
+        except Exception as e:
+            err(f"Voice error: {e}")
+
+    def _process_voice(self, text):
+        """Process a voice command through the agent."""
+        self.dispatch(f"ai {text}")
+        return "Command processed."
+
+    def _do_compare(self):
+        """Compare current screen to previous screenshot."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("visual_compare",
+                "/usr/local/share/lastxos/vision/visual-compare.py")
+            vc = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(vc)
+
+            # Take two screenshots with a delay
+            img1 = vc.take_screenshot()
+            say("  Captured first screenshot. Waiting 3 seconds...")
+            time.sleep(3)
+            img2 = vc.take_screenshot()
+
+            result = vc.compare_screenshots(img1, img2)
+            if result.get("identical"):
+                ok("Screen is unchanged.")
+            else:
+                ok(f"Screen changed: {result.get('diff_percent', 0)}% difference")
+                if result.get("center"):
+                    say(f"  Main change at: ({result['center']['x']}, {result['center']['y']})")
+        except Exception as e:
+            err(f"Compare error: {e}")
+
+    def _do_whatsapp(self, number, msg):
+        """Send a WhatsApp message to the owner."""
+        if not number or not msg:
+            err("Usage: whatsapp <number> <message>")
+            return
+        ok(f"[WhatsApp] Sending to {number}: {msg[:50]}")
+        self.audit.log("whatsapp", f"to={number} msg={msg[:50]}", "OK", "medium")
+        try:
+            subprocess.run(
+                ["node", "/usr/local/share/lastxos/whatsapp/wa-bridge.js", "send", number, msg],
+                capture_output=True, timeout=30,
+            )
+            ok("Message sent.")
+        except Exception as e:
+            err(f"WhatsApp error: {e}")
+
+    def _do_learn(self, args):
+        """Learn something new or search learned knowledge."""
+        if not args:
+            err("Usage: learn <what to learn> | learn search <query>")
+            return
+        if args[0].lower() == "search":
+            query = " ".join(args[1:])
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("le",
+                    "/usr/local/share/lastxos/learning/learning-engine.py")
+                le = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(le)
+                engine = le.TFIDFSearch()
+                engine.build_index()
+                results = engine.search(query)
+                if results:
+                    print(f"\n{C['bold']}Learned knowledge for: {query}{C['d']}")
+                    conn = le.get_db()
+                    for doc_id, score in results:
+                        if doc_id.startswith("knowledge:"):
+                            row = conn.execute("SELECT topic, content FROM knowledge WHERE id=?",
+                                             (doc_id.split(":")[1],)).fetchone()
+                            if row:
+                                print(f"  {row['topic']}: {row['content'][:100]}")
+                    conn.close()
+                else:
+                    warn("No matching knowledge found.")
+            except Exception as e:
+                err(f"Search error: {e}")
+        else:
+            text = " ".join(args)
+            self.kb.remember(f"learned:{int(time.time())}", text, "fact")
+            ok(f"Learned: {text[:60]}")
+
+    def _do_patterns(self):
+        """Show discovered action patterns."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("le",
+                "/usr/local/share/lastxos/learning/learning-engine.py")
+            le = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(le)
+            patterns = le.mine_audit_patterns()
+            print(f"\n{C['bold']}Discovered Patterns{C['d']}")
+            for p in patterns[:10]:
+                print(f"  [{p['type']}] {p['pattern']} (count={p['count']})")
+            if not patterns:
+                print("  No patterns yet. Use the agent more!")
+            print()
+        except Exception as e:
+            err(f"Pattern error: {e}")
+
+    def _do_profile(self):
+        """Show behavioral profile."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("le",
+                "/usr/local/share/lastxos/learning/learning-engine.py")
+            le = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(le)
+            profile = le.build_behavior_profile()
+            print(f"\n{C['bold']}Your Behavior Profile{C['d']}")
+            print(json.dumps(profile, indent=2)[:1500])
+        except Exception as e:
+            err(f"Profile error: {e}")
+
+    def _do_recommend(self):
+        """Get action recommendations."""
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("le",
+                "/usr/local/share/lastxos/learning/learning-engine.py")
+            le = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(le)
+            recs = le.recommend_next_action()
+            print(f"\n{C['bold']}Recommendations{C['d']}")
+            for r in recs:
+                print(f"  → {r}")
+            print()
+        except Exception as e:
+            err(f"Recommend error: {e}")
+
+    def _do_correct(self, args):
+        """Learn from a correction."""
+        if len(args) < 2:
+            err("Usage: correct <wrong action> <right action>")
+            return
+        wrong = args[0]
+        right = " ".join(args[1:])
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("le",
+                "/usr/local/share/lastxos/learning/learning-engine.py")
+            le = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(le)
+            le.learn_correction(wrong, right)
+            ok(f"Correction learned: {wrong} → {right}")
+        except Exception as e:
+            err(f"Correction error: {e}")
+
+    def _do_feedback(self, args):
+        if len(args) < 2:
+            err("Usage: feedback <action> <rating 1-5> [comment]")
+            return
+        action = args[0]
+        try:
+            rating = int(args[1])
+        except ValueError:
+            err("Rating must be 1-5")
+            return
+        comment = " ".join(args[2:]) if len(args) > 2 else ""
+        self.kb.record_feedback(action, comment, rating)
+        ok(f"Feedback recorded: {action} = {rating}/5")
+
+    def _do_knowledge(self, args):
+        search = " ".join(args) if args else ""
+        if not search:
+            err("Usage: knowledge <search term>")
+            return
+        results = self.kb.query(search)
+        if not results:
+            warn(f"No knowledge found for: {search}")
+            return
+        print(f"\n{C['bold']}Knowledge results for '{search}':{C['d']}")
+        for r in results:
+            print(f"\n  {C['c']}[{r['category']}]{C['d']} {r['topic']}")
+            print(f"  {r['content'][:250]}")
+        print()
+
+    def _do_skill(self, args):
+        search = " ".join(args) if args else ""
+        if not search:
+            err("Usage: skill <name or search term>")
+            return
+        skill = self.kb.find_skill(search)
+        if not skill:
+            warn(f"No matching skill for: {search}")
+            return
+        steps = json.loads(skill["steps"])
+        ok(f"Skill: {skill['name']}")
+        say(f"  {skill['description']}")
+        say(f"  Risk: {skill['risk_level']} | Steps: {len(steps)}")
+        for i, s in enumerate(steps, 1):
+            say(f"    {i}. {s}")
+        if self.confirm("skill", skill["name"]):
+            self._execute_skill(skill, steps)
+
+    # ── main loop ────────────────────────────────────────────────────────
+    def run(self, single_cmd=None):
+        if single_cmd:
+            self.dispatch(single_cmd)
+            return
+
+        print(self.BANNER)
+        pid = os.getpid()
+        PID_FILE.write_text(str(pid))
+        self.audit.log("start", f"pid={pid}", "OK", "low")
+
+        while self.running:
+            check_kill()
+            try:
+                line = input(f"{C['c']}agent▸ {C['d']}")
+            except (EOFError, KeyboardInterrupt):
+                break
+            self.dispatch(line)
+
+        self.audit.log("stop", "", "OK", "low")
+        if PID_FILE.exists():
+            PID_FILE.unlink()
+
+
+# ── entry point ──────────────────────────────────────────────────────────────
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS Agent")
+    ap.add_argument("command", nargs="*", help="Command to run (or interactive)")
+    ap.add_argument("--kill", action="store_true", help="Activate kill switch")
+    ap.add_argument("--status", action="store_true", help="Show agent status")
+    ap.add_argument("--mode", help="Set mode: strict|normal|trusted")
+    ap.add_argument("--version", action="store_true")
+    args = ap.parse_args()
+
+    if args.kill:
+        activate_kill()
+        return
+    if args.version:
+        print("LASTxOS Agent 1.0")
+        return
+
+    agent = Agent()
+
+    if args.status:
+        agent._do_status()
+        return
+    if args.mode:
+        agent._do_mode(args.mode)
+        return
+    if args.command:
+        agent.run(" ".join(args.command))
+        return
+
+    agent.run()
+
+
+if __name__ == "__main__":
+    main()

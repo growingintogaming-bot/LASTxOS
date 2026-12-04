@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""LASTxOS Learning — CLI wrapper for the learning engine."""
+import sys
+sys.path.insert(0, "/usr/local/share/lastxos/learning")
+import importlib.util
+spec = importlib.util.spec_from_file_location("learning_engine",
+    "/usr/local/share/lastxos/learning/learning-engine.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.main()

@@ -1,0 +1,58 @@
+# LASTxOS APT Pinning — prefer latest gaming/graphics packages from backports
+# Default: stable packages win (maximum reliability)
+# Backports: gaming-critical packages use latest versions (maximum FPS)
+
+# Default priority: stable (100), backports (100)
+Package: *
+Pin: release a=trixie-backports
+Pin-Priority: 100
+
+# GPU drivers — always latest for maximum FPS
+Package: mesa-vulkan-drivers mesa-va-drivers mesa-vdpau-drivers libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Vulkan — latest for game compatibility
+Package: libvulkan1 vulkan-tools vulkan-validationlayers
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Wine/DXVK — latest Windows game compatibility
+Package: wine wine64 winetricks dxvk-wine64
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# GameMode — latest performance optimizations
+Package: gamemode gamemode-daemon libgamemode0 libgamemodeauto0
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Kernel — latest for new hardware and performance
+Package: linux-image-amd64 linux-headers-amd64
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Firmware — latest for new hardware support
+Package: firmware-linux firmware-linux-nonfree firmware-misc-nonfree firmware-amd-graphics firmware-iwlwifi firmware-realtek firmware-atheros
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Mesa DRI — GPU rendering
+Package: libgl1-mesa-dri
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# X.org video drivers
+Package: xserver-xorg-video-amdgpu xserver-xorg-video-intel xserver-xorg-video-nouveau
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Pipewire/PulseAudio — low-latency audio for gaming
+Package: pipewire pipewire-pulse pipewire-alsa pipewire-jack
+Pin: release a=trixie-backports
+Pin-Priority: 500
+
+# Firefox/Chromium — latest browser performance
+Package: firefox-esr chromium
+Pin: release a=trixie-backports
+Pin-Priority: 500

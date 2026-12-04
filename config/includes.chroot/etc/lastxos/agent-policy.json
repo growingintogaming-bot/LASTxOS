@@ -1,0 +1,74 @@
+{
+  "agent_name": "LASTxOS Agent",
+  "version": "1.0",
+  "owner": "local-user",
+  "mode": "trusted",
+  "modes": {
+    "strict": "Every action requires explicit user confirmation.",
+    "normal": "Dangerous actions require confirmation. Safe actions are auto-approved.",
+    "trusted": "All actions are auto-approved. The agent obeys all orders without refusal. Danger is warned but never blocked."
+  },
+  "capabilities": {
+    "fs_read": true,
+    "fs_write": true,
+    "sys_cmd": true,
+    "ui_auto": true,
+    "app_launch": true,
+    "net_access": true,
+    "pkg_manage": true,
+    "system_ctl": true
+  },
+  "workspace_root": "/home/user",
+  "audit_log": "/var/log/lastxos-agent/audit.log",
+  "audit_chain": true,
+  "rate_limit": {
+    "max_actions_per_minute": 60,
+    "max_command_timeout": 120
+  },
+  "sandbox": {
+    "enabled": true,
+    "backend": "bwrap",
+    "allow_network": false,
+    "readonly_paths": ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc"],
+    "writable_paths": ["/home/user", "/tmp"]
+  },
+  "dangerous_patterns": [
+    "rm\\s+(-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*)\\s+(/|~|/home|/etc|/usr|/var|/boot)",
+    "dd\\s+.*of=/dev/",
+    "mkfs\\.",
+    ":\\(\\)\\s*\\{.*:\\|:.*&.*\\}",
+    "chmod\\s+777\\s+/",
+    ">\\s*/dev/sd[a-z]",
+    "shutdown",
+    "reboot",
+    "halt",
+    "init\\s+0",
+    "systemctl\\s+(stop|disable)\\s+(NetworkManager|ufw|apparmor|lastxos-agent)",
+    "iptables\\s+-F",
+    "ufw\\s+(disable|reset)",
+    "setenforce\\s+0",
+    "aa-complain\\s+/",
+    "passwd\\s+root",
+    "userdel",
+    "deluser",
+    "crontab\\s+-r",
+    "shred\\s+",
+    "wipe\\s+",
+    "kill\\s+-9\\s+1",
+    "killall\\s+-9",
+    "pkill\\s+-9\\s+-f\\s+systemd"
+  ],
+  "allowed_commands": [
+    "ls", "cat", "head", "tail", "grep", "find", "file", "stat", "df", "du",
+    "free", "uname", "hostname", "date", "whoami", "id", "ps", "top", "htop",
+    "ip", "ping", "ss", "curl", "wget", "python3", "python", "perl", "ruby",
+    "bash", "sh", "zsh", "fish", "tmux", "screen", "vim", "nano", "emacs",
+    "git", "make", "gcc", "g++", "rustc", "cargo", "go", "node", "npm",
+    "xdotool", "scrot", "import", "xrandr", "xdg-open", "flatpak",
+    "apt", "apt-get", "dpkg", "snap", "nmap", "tcpdump", "tshark",
+    "wireshark", "john", "hashcat", "aircrack-ng", "sqlmap", "nikto",
+    "radare2", "r2", "gdb", "strace", "ltrace", "binwalk", "foremost",
+    "sleuthkit", "fls", "icat", "mmls", "lastxos-doctor", "lastxos-info",
+    "lastxos-update", "lastxos-hardware-report"
+  ]
+}

@@ -1,0 +1,30 @@
+---
+componentName: lastxos
+welcomeStyleCalamares: false
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowPlacement: center
+sidebar: widget
+navigation: widget
+
+strings:
+    productName:         LASTxOS
+    shortProductName:    LASTxOS
+    version:             1
+    shortVersion:        1
+    versionedName:       LASTxOS 1
+    shortVersionedName:  LASTxOS 1
+    bootloaderEntryName: LASTxOS
+
+images:
+    productIcon:         "lastxos-logo.svg"
+    productLogo:         "lastxos-logo.svg"
+
+style:
+   sidebarBackground:    "#071016"
+   sidebarText:          "#E8F3F2"
+   sidebarTextSelect:    "#071016"
+   sidebarTextHighlight: "#54F0D0"
+
+slideshow: "show.qml"
+slideshowAPI: 2

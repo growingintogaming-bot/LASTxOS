@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Welcome to LASTxOS
+Comment=Read the quick start guide
+Icon=lastxos-logo
+Exec=xdg-open file:///usr/share/doc/lastxos/welcome.html
+Terminal=false
+StartupNotify=true

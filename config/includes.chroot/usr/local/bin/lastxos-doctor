@@ -1,0 +1,89 @@
+#!/bin/sh
+set -u
+
+passed=0
+warnings=0
+
+pass() {
+    passed=$((passed + 1))
+    printf '[PASS] %s\n' "$1"
+}
+
+warn() {
+    warnings=$((warnings + 1))
+    printf '[WARN] %s\n' "$1"
+}
+
+printf '%s\n' "LASTxOS system check" "===================="
+
+if grep -q '^ID=lastxos$' /etc/os-release 2>/dev/null; then
+    pass "LASTxOS identity is installed"
+else
+    warn "OS identity is not LASTxOS"
+fi
+
+if mokutil --sb-state 2>/dev/null | grep -qi enabled; then
+    pass "UEFI Secure Boot is enabled"
+else
+    warn "Secure Boot is disabled or unavailable"
+fi
+
+if grep -q '^Y$' /sys/module/apparmor/parameters/enabled 2>/dev/null; then
+    pass "AppArmor is enabled"
+else
+    warn "AppArmor is not enabled"
+fi
+
+if systemctl is-active --quiet ufw.service; then
+    pass "Firewall service is active"
+else
+    warn "Firewall service is not active"
+fi
+
+if grep -q 'APT::Periodic::Unattended-Upgrade "1"' /etc/apt/apt.conf.d/20auto-upgrades 2>/dev/null; then
+    pass "Automatic security updates are configured"
+else
+    warn "Automatic security updates are not configured"
+fi
+
+if systemctl is-enabled --quiet apt-daily-upgrade.timer 2>/dev/null; then
+    pass "APT upgrade timer is enabled"
+else
+    warn "APT upgrade timer is not enabled"
+fi
+
+if systemctl is-active --quiet zramswap.service; then
+    pass "Compressed memory swap is active"
+else
+    warn "Compressed memory swap is not active"
+fi
+
+if pgrep -x sshd >/dev/null 2>&1; then
+    warn "OpenSSH server is running (not expected by default)"
+else
+    pass "No OpenSSH server running"
+fi
+
+failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)
+if [ "$failed_units" -eq 0 ]; then
+    pass "No failed system services"
+else
+    warn "$failed_units system service(s) failed"
+fi
+
+root_use=$(df -P / | tail -n 1 | tr -s ' ' | cut -d ' ' -f 5 | tr -d '%')
+if [ "${root_use:-100}" -lt 90 ]; then
+    pass "Root filesystem usage is below 90%"
+else
+    warn "Root filesystem is at ${root_use:-unknown}%"
+fi
+
+updates=$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l)
+if [ "$updates" -eq 0 ]; then
+    pass "No cached package updates are pending"
+else
+    warn "$updates package update(s) are pending"
+fi
+
+printf '\nResult: %s passed, %s warning(s).\n' "$passed" "$warnings"
+[ "$warnings" -eq 0 ]

@@ -1,0 +1,14 @@
+[Unit]
+Description=LASTxOS boot integrity check
+After=display-manager.service ufw.service
+Wants=display-manager.service ufw.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lastxos-smoke-check
+StandardOutput=journal+console
+StandardError=journal+console
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

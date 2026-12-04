@@ -1,0 +1,13 @@
+{
+  "provider": "ollama",
+  "model": "qwen2.5-coder:7b",
+  "fallback_model": "llama3.2:3b",
+  "auto_start": true,
+  "auto_install": true,
+  "context_length": 8192,
+  "temperature": 0.3,
+  "max_tokens": 2048,
+  "installed_models": [],
+  "last_used": null,
+  "total_queries": 0
+}

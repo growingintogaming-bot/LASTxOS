@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""LASTxOS Security Toolkit — categorized pentest / forensics / hardening launcher."""
+
+import shutil
+import subprocess
+import sys
+import os
+
+C = {"r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "b": "\033[34m",
+     "m": "\033[35m", "c": "\033[36m", "d": "\033[0m", "bold": "\033[1m"}
+
+def has(tool):
+    return shutil.which(tool) is not None
+
+def run(cmd):
+    subprocess.call(cmd, shell=True)
+
+CATEGORIES = {
+    "Reconnaissance": {
+        "nmap":          "Network scanner & port discovery",
+        "masscan":       "Fast Internet-scale port scanner",
+        "arp-scan":      "ARP network scanner",
+        "dnsutils":      "dig, nslookup, host",
+        "whois":         "Domain/IP lookup",
+        "hping3":        "Packet crafting & network testing",
+    },
+    "Web Application Testing": {
+        "sqlmap":        "SQL injection detection & exploitation",
+        "nikto":         "Web server scanner",
+        "gobuster":      "Directory/file brute-forcer",
+        "wfuzz":         "Web application fuzzer",
+        "dirb":          "Directory brute-forcer",
+    },
+    "Wireless Security": {
+        "aircrack-ng":   "WiFi auditing suite",
+        "kismet":        "Wireless detector & sniffer",
+        "reaver":        "WPS brute-force attack tool",
+        "bully":         "WPS brute-force tool",
+        "macchanger":    "MAC address spoofing",
+    },
+    "Password Attacks": {
+        "john":          "Password cracker (John the Ripper)",
+        "hashcat":       "GPU password recovery",
+        "hydra":         "Online brute-force tool",
+        "crunch":        "Wordlist generator",
+        "cewl":          "Custom wordlist generator",
+    },
+    "Forensics": {
+        "fls":           "List files in a forensic image",
+        "icat":          "Extract file from forensic image",
+        "mmls":          "Display partition table",
+        "autopsy":       "Digital forensics platform",
+        "foremost":      "File carving tool",
+        "binwalk":       "Firmware & binary analysis",
+        "testdisk":      "Disk recovery & partition repair",
+        "scalpel":       "File carving tool",
+    },
+    "Reverse Engineering": {
+        "radare2":       "Binary analysis framework",
+        "gdb":           "GNU Debugger",
+        "strace":        "System call tracer",
+        "ltrace":        "Library call tracer",
+        "checksec":      "Binary security checker",
+    },
+    "Network Analysis": {
+        "wireshark":     "Network protocol analyzer",
+        "tshark":        "Terminal Wireshark",
+        "tcpdump":       "Packet capture tool",
+        "netcat":        "Network utility (nc)",
+        "socat":         "Bidirectional data relay",
+        "proxychains4":  "Route traffic through proxy/Tor",
+    },
+    "Anonymity & Privacy": {
+        "tor":           "Onion routing daemon",
+        "torbrowser-launcher": "Tor Browser installer",
+        "macchanger":    "MAC address randomization",
+    },
+    "System Hardening": {
+        "apparmor_status": "AppArmor status",
+        "aa-status":     "AppArmor profile status",
+        "auditctl":      "Audit framework control",
+        "aureport":      "Audit event reports",
+        "ufw":           "Uncomplicated Firewall",
+        "lastxos-doctor": "LASTxOS security health check",
+    },
+    "Exploitation": {
+        "searchsploit":  "Exploit-DB search tool",
+        "msfconsole":    "Metasploit Framework (if installed)",
+        "responder":     "LLMNR/NBT-NS/MDNS poisoner",
+        "setoolkit":     "Social Engineering Toolkit",
+    },
+}
+
+def main():
+    if len(sys.argv) > 1:
+        tool = sys.argv[1]
+        if has(tool):
+            run(tool)
+        else:
+            print(f"{C['r']}Tool not found: {tool}{C['d']}")
+            sys.exit(1)
+        return
+
+    print(f"\n{C['bold']}{C['c']}╔══════════════════════════════════════════════════════╗")
+    print(f"║        LASTxOS Security Toolkit                     ║")
+    print(f"╚══════════════════════════════════════════════════════╝{C['d']}\n")
+
+    idx = 1
+    tool_map = {}
+    for cat, tools in CATEGORIES.items():
+        print(f"  {C['bold']}{C['y']}{cat}{C['d']}")
+        for tool, desc in tools.items():
+            status = f"{C['g']}✓{C['d']}" if has(tool) else f"{C['r']}✗{C['d']}"
+            print(f"    {status} [{idx:2d}] {tool:25s} {desc}")
+            tool_map[idx] = tool
+            idx += 1
+        print()
+
+    print(f"  {C['c']}[0]{C['d']}  Exit")
+    print(f"  {C['c']}[i]{C['d']}  Install missing tools (apt)")
+    print()
+
+    choice = input(f"  {C['bold']}Select tool: {C['d']}").strip()
+    if choice == "0":
+        return
+    if choice.lower() == "i":
+        missing = []
+        for tools in CATEGORIES.values():
+            for t in tools:
+                if not has(t):
+                    missing.append(t)
+        if missing:
+            print(f"\n{C['y']}Installing {len(missing)} missing tools…{C['d']}")
+            run(f"apt-get install -y {' '.join(missing)}")
+        else:
+            print(f"{C['g']}All tools are already installed.{C['d']}")
+        return
+
+    try:
+        tool = tool_map.get(int(choice))
+        if tool and has(tool):
+            run(tool)
+        elif tool:
+            print(f"{C['y']}{tool} is not installed.  Select 'i' to install missing tools.{C['d']}")
+        else:
+            print(f"{C['r']}Invalid choice.{C['d']}")
+    except ValueError:
+        print(f"{C['r']}Invalid choice.{C['d']}")
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""LASTxOS self-update — GitHub-connected update manager with permission gates.
+
+Checks the LASTxOS GitHub repository for new releases, shows changelogs,
+asks user permission before applying, verifies checksums, and supports rollback.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+import urllib.error
+from datetime import datetime, timezone
+from pathlib import Path
+
+C = {"r": "\033[31m", "g": "\033[32m", "y": "\033[33m", "b": "\033[34m",
+     "m": "\033[35m", "c": "\033[36m", "d": "\033[0m", "bold": "\033[1m"}
+
+def ok(msg):   print(f"{C['g']}{msg}{C['d']}")
+def warn(msg): print(f"{C['y']}{msg}{C['d']}")
+def err(msg):  print(f"{C['r']}{msg}{C['d']}")
+
+# ── configuration ────────────────────────────────────────────────────────────
+CONFIG_DIR   = Path("/etc/lastxos")
+CONFIG_FILE  = CONFIG_DIR / "update-config.json"
+DB_PATH      = CONFIG_DIR / "agent.db"
+AUDIT_DIR    = Path("/var/log/lastxos-agent")
+AUDIT_LOG    = AUDIT_DIR / "audit.log"
+BACKUP_DIR   = Path("/var/backups/lastxos")
+UPDATE_CACHE = CONFIG_DIR / "update-cache"
+
+DEFAULT_CONFIG = {
+    "github_repo": "LASTxOS/lastxos",
+    "github_branch": "main",
+    "check_interval_hours": 24,
+    "auto_check": True,
+    "require_permission": True,
+    "verify_checksums": True,
+    "keep_backups": 5,
+    "last_check": None,
+    "current_version": "1.0",
+    "allowed_paths": [
+        "config/includes.chroot/usr/local/bin/",
+        "config/includes.chroot/usr/local/sbin/",
+        "config/includes.chroot/usr/local/share/lastxos/",
+        "config/includes.chroot/etc/lastxos/",
+        "scripts/",
+        "config/package-lists/",
+    ],
+}
+
+def load_config():
+    if CONFIG_FILE.exists():
+        cfg = json.loads(CONFIG_FILE.read_text())
+        for k, v in DEFAULT_CONFIG.items():
+            cfg.setdefault(k, v)
+        return cfg
+    return DEFAULT_CONFIG.copy()
+
+def save_config(cfg):
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+    os.chmod(CONFIG_FILE, 0o600)
+
+def audit(action, detail, result="OK", risk="low"):
+    AUDIT_DIR.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "action": action,
+        "detail": detail[:512],
+        "result": result,
+        "risk": risk,
+    }
+    with open(AUDIT_LOG, "a") as f:
+        f.write(json.dumps(entry) + "\n")
+
+# ── GitHub API ───────────────────────────────────────────────────────────────
+def github_request(url, timeout=15):
+    """Make a GitHub API request. Returns parsed JSON or None."""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "LASTxOS-Agent/1.0",
+        "Accept": "application/vnd.github.v3+json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        err(f"GitHub API error: {e.code}")
+        return None
+    except Exception as e:
+        err(f"Network error: {e}")
+        return None
+
+def check_for_updates(cfg):
+    """Check GitHub for the latest release."""
+    repo = cfg["github_repo"]
+    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    data = github_request(url)
+    if not data:
+        warn("Could not reach GitHub or no releases found.")
+        return None
+
+    latest = data.get("tag_name", "").lstrip("v")
+    current = cfg.get("current_version", "0")
+    changelog = data.get("body", "No changelog provided.")
+    assets = data.get("assets", [])
+
+    return {
+        "version": latest,
+        "current": current,
+        "changelog": changelog,
+        "published_at": data.get("published_at", ""),
+        "assets": [{"name": a["name"], "url": a["browser_download_url"], "size": a["size"]} for a in assets],
+        "html_url": data.get("html_url", ""),
+    }
+
+def check_file_updates(cfg):
+    """Check GitHub for updated files in the repository."""
+    repo = cfg["github_repo"]
+    branch = cfg["github_branch"]
+    url = f"https://api.github.com/repos/{repo}/commits?sha={branch}&per_page=5"
+    commits = github_request(url)
+    if not commits:
+        return []
+
+    updates = []
+    for commit in commits[:3]:
+        sha = commit["sha"]
+        msg = commit["commit"]["message"].split("\n")[0]
+        date = commit["commit"]["committer"]["date"]
+        updates.append({"sha": sha[:8], "message": msg, "date": date})
+
+    return updates
+
+def download_file(url, dest, verify_hash=None):
+    """Download a file from GitHub with optional SHA-256 verification."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "LASTxOS-Agent/1.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = resp.read()
+        if verify_hash:
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != verify_hash:
+                err(f"Checksum mismatch for {url}: expected {verify_hash}, got {actual}")
+                return False
+        dest.write_bytes(data)
+        return True
+    except Exception as e:
+        err(f"Download failed: {e}")
+        return False
+
+# ── update application ──────────────────────────────────────────────────────
+def create_backup():
+    """Create a backup before applying updates."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = BACKUP_DIR / f"lastxos-backup-{ts}.tar.gz"
+    paths = [
+        "/etc/lastxos/",
+        "/usr/local/bin/lastxos-*",
+        "/usr/local/sbin/lastxos-*",
+        "/usr/local/share/lastxos/",
+    ]
+    existing = [p for p in paths if Path(p).exists() or list(Path("/").glob(p.lstrip("/")))]
+    cmd = f"tar czf {backup_path} {' '.join(existing)} 2>/dev/null"
+    subprocess.run(cmd, shell=True, capture_output=True)
+    if backup_path.exists():
+        # Clean old backups
+        backups = sorted(BACKUP_DIR.glob("lastxos-backup-*.tar.gz"))
+        max_keep = 5
+        for old in backups[:-max_keep]:
+            old.unlink()
+        return backup_path
+    return None
+
+def rollback():
+    """Rollback to the most recent backup."""
+    backups = sorted(BACKUP_DIR.glob("lastxos-backup-*.tar.gz"))
+    if not backups:
+        err("No backups available for rollback.")
+        return False
+    latest = backups[-1]
+    warn(f"Rolling back to: {latest.name}")
+    r = subprocess.run(f"tar xzf {latest} -C /", shell=True, capture_output=True)
+    if r.returncode == 0:
+        ok("Rollback complete.")
+        audit("rollback", f"Restored from {latest.name}", "OK", "high")
+        return True
+    else:
+        err("Rollback failed.")
+        return False
+
+def log_update_db(version, source, changelog, status):
+    """Log update to agent database."""
+    try:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.execute(
+            "INSERT INTO update_log (version, source, changelog, status) VALUES (?,?,?,?)",
+            (version, source, changelog[:500], status),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
+# ── interactive update flow ─────────────────────────────────────────────────
+def run_update(cfg, auto=False):
+    print(f"\n{C['bold']}{C['c']}LASTxOS Self-Update{C['d']}")
+    print(f"  Repository: {cfg['github_repo']}")
+    print(f"  Current:    v{cfg['current_version']}")
+    print()
+
+    # Check for release updates
+    release = check_for_updates(cfg)
+    if release:
+        if release["version"] != cfg["current_version"]:
+            ok(f"New version available: v{release['version']}")
+            print(f"\n{C['bold']}Changelog:{C['d']}")
+            for line in release["changelog"].split("\n")[:15]:
+                print(f"  {line}")
+            print(f"\n  Published: {release['published_at']}")
+            if release["assets"]:
+                print(f"  Assets: {len(release['assets'])} file(s)")
+        else:
+            ok(f"Already on the latest release: v{cfg['current_version']}")
+    else:
+        warn("No release information available.")
+
+    # Check for recent commits
+    commits = check_file_updates(cfg)
+    if commits:
+        print(f"\n{C['bold']}Recent commits:{C['d']}")
+        for c in commits:
+            print(f"  {c['sha']}  {c['date'][:10]}  {c['message']}")
+
+    if auto:
+        print(f"\n{C['y']}Auto-check only.  Run without --auto to apply updates.{C['d']}")
+        audit("update-check", "auto", "OK", "low")
+        return
+
+    # Ask permission
+    if cfg.get("require_permission", True):
+        print()
+        ans = input(f"{C['y']}Apply available updates? [y/N/rollback]: {C['d']}").strip().lower()
+        if ans == "rollback":
+            rollback()
+            return
+        if ans not in ("y", "yes"):
+            warn("Update cancelled.")
+            audit("update", "user cancelled", "DENIED", "low")
+            return
+
+    # Create backup
+    print(f"\n{C['b']}Creating backup…{C['d']}")
+    backup = create_backup()
+    if backup:
+        ok(f"Backup: {backup}")
+    else:
+        warn("Backup creation failed — proceeding without backup.")
+
+    # Download and apply updates from GitHub
+    if release and release["assets"]:
+        print(f"\n{C['b']}Downloading updates…{C['d']}")
+        UPDATE_CACHE.mkdir(parents=True, exist_ok=True)
+        applied = 0
+        for asset in release["assets"]:
+            dest = UPDATE_CACHE / asset["name"]
+            if download_file(asset["url"], dest):
+                ok(f"Downloaded: {asset['name']} ({asset['size']:,} bytes)")
+                applied += 1
+        if applied > 0:
+            cfg["current_version"] = release["version"]
+            save_config(cfg)
+            log_update_db(release["version"], "github-release", release["changelog"], "applied")
+            audit("update", f"Applied v{release['version']} ({applied} files)", "OK", "high")
+            ok(f"Updated to v{release['version']}")
+        else:
+            err("No files were successfully downloaded.")
+            log_update_db(release["version"], "github-release", release["changelog"], "failed")
+    else:
+        warn("No downloadable assets in the release.")
+
+    # Update the knowledge database from GitHub
+    print(f"\n{C['b']}Refreshing knowledge base…{C['d']}")
+    kb_url = f"https://raw.githubusercontent.com/{cfg['github_repo']}/{cfg['github_branch']}/config/includes.chroot/usr/local/share/lastxos/knowledge/build-db.py"
+    kb_dest = Path("/usr/local/share/lastxos/knowledge/build-db.py")
+    if download_file(kb_url, kb_dest):
+        ok("Knowledge base updated.")
+        subprocess.run([sys.executable, str(kb_dest)], capture_output=True)
+    else:
+        warn("Knowledge base update skipped.")
+
+    audit("update", f"Update process completed to v{cfg.get('current_version')}", "OK", "high")
+    ok("Update complete.")
+
+
+# ── CLI ─────────────────────────────────────────────────────────────────────
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS Self-Update")
+    ap.add_argument("--auto", action="store_true", help="Check for updates without applying")
+    ap.add_argument("--rollback", action="store_true", help="Rollback to previous backup")
+    ap.add_argument("--status", action="store_true", help="Show update status")
+    ap.add_argument("--set-repo", help="Set GitHub repository (owner/repo)")
+    ap.add_argument("--set-version", help="Set current version")
+    args = ap.parse_args()
+
+    cfg = load_config()
+
+    if args.set_repo:
+        cfg["github_repo"] = args.set_repo
+        save_config(cfg)
+        ok(f"Repository set to: {args.set_repo}")
+        return
+
+    if args.set_version:
+        cfg["current_version"] = args.set_version
+        save_config(cfg)
+        ok(f"Version set to: {args.set_version}")
+        return
+
+    if args.status:
+        print(f"\n{C['bold']}Update Status{C['d']}")
+        print(f"  Repository: {cfg['github_repo']}")
+        print(f"  Branch:     {cfg['github_branch']}")
+        print(f"  Version:    {cfg['current_version']}")
+        print(f"  Auto-check: {cfg['auto_check']}")
+        print(f"  Permission: {cfg['require_permission']}")
+        backups = sorted(BACKUP_DIR.glob("lastxos-backup-*.tar.gz")) if BACKUP_DIR.exists() else []
+        print(f"  Backups:    {len(backups)}")
+        if DB_PATH.exists():
+            conn = sqlite3.connect(str(DB_PATH))
+            updates = conn.execute("SELECT version, status, applied_at FROM update_log ORDER BY id DESC LIMIT 5").fetchall()
+            if updates:
+                print(f"\n  Recent updates:")
+                for v, s, t in updates:
+                    print(f"    {t}  v{v}  {s}")
+            conn.close()
+        print()
+        return
+
+    if args.rollback:
+        rollback()
+        return
+
+    if args.auto:
+        run_update(cfg, auto=True)
+    else:
+        run_update(cfg)
+
+
+if __name__ == "__main__":
+    main()

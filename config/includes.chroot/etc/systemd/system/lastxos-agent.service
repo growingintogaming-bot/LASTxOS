@@ -1,0 +1,28 @@
+[Unit]
+Description=LASTxOS Agent daemon
+After=graphical.target ufw.service
+Wants=ufw.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lastxos-agent
+Restart=on-failure
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+# Hardened: no extra privileges
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/user /tmp /var/log/lastxos-agent /etc/lastxos
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+
+[Install]
+WantedBy=default.target

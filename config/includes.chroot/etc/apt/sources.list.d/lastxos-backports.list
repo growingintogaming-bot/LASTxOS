@@ -1,0 +1,4 @@
+# LASTxOS Backports — latest GPU drivers and gaming packages on stable base
+# This is the single most important config for gaming performance.
+
+deb https://deb.debian.org/debian trixie-backports main contrib non-free non-free-firmware

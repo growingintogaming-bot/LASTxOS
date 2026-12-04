@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Security Toolkit
+Comment=Penetration testing, forensics, and system hardening tools
+Icon=utilities-terminal
+Exec=xfce4-terminal --title="LASTxOS Security Toolkit" --command="lastxos-security-toolkit"
+Terminal=false
+Categories=System;Security;Network;
+Keywords=security;pentest;forensics;hacking;nmap;wireshark;

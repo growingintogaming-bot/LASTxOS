@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""LASTxOS Agent — learning and memory system.
+
+Tracks user preferences, feedback, task history, and adapts agent behavior
+based on interaction patterns. All data stays local on this machine.
+"""
+
+import json
+import os
+import re
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+DB_PATH = Path("/etc/lastxos/agent.db")
+
+def get_db():
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+# ── memory management ────────────────────────────────────────────────────────
+def remember(key, value, memory_type="fact", importance=0.5):
+    conn = get_db()
+    conn.execute(
+        "INSERT OR REPLACE INTO memory (key, value, memory_type, importance, updated_at) VALUES (?,?,?,?,datetime('now'))",
+        (key, value, memory_type, importance),
+    )
+    conn.commit()
+    conn.close()
+
+def recall(memory_type=None, search=None):
+    conn = get_db()
+    if search:
+        rows = conn.execute(
+            "SELECT * FROM memory WHERE (key LIKE ? OR value LIKE ?) ORDER BY importance DESC",
+            (f"%{search}%", f"%{search}%"),
+        ).fetchall()
+    elif memory_type:
+        rows = conn.execute(
+            "SELECT * FROM memory WHERE memory_type=? ORDER BY importance DESC",
+            (memory_type,),
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM memory ORDER BY importance DESC").fetchall()
+    conn.close()
+    return rows
+
+# ── feedback & learning ──────────────────────────────────────────────────────
+def record_feedback(action, detail, rating, comment=""):
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO feedback (action, detail, rating, comment) VALUES (?,?,?,?)",
+        (action, detail, rating, comment),
+    )
+    conn.commit()
+    conn.close()
+
+    # Learn from feedback
+    if rating >= 4:
+        remember(f"preferred:{action}", detail, "preference", 0.8)
+    elif rating <= 2:
+        remember(f"avoid:{action}", detail, "preference", 0.7)
+
+def get_feedback_stats():
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT action, AVG(rating) as avg_rating, COUNT(*) as count FROM feedback GROUP BY action ORDER BY avg_rating DESC"
+    ).fetchall()
+    conn.close()
+    return rows
+
+# ── user profiling ───────────────────────────────────────────────────────────
+def build_user_profile():
+    conn = get_db()
+    profile = {}
+
+    # Language preferences from command history
+    languages = conn.execute(
+        "SELECT key, value FROM memory WHERE memory_type='preference' AND key LIKE 'preferred:lang:%'"
+    ).fetchall()
+    if languages:
+        profile["languages"] = [r["value"] for r in languages]
+
+    # Tool preferences
+    tools = conn.execute(
+        "SELECT key, value FROM memory WHERE memory_type='preference' AND key LIKE 'preferred:tool:%'"
+    ).fetchall()
+    if tools:
+        profile["preferred_tools"] = [r["value"] for r in tools]
+
+    # Common workflows
+    workflows = conn.execute(
+        "SELECT value FROM memory WHERE memory_type='workflow'"
+    ).fetchall()
+    if workflows:
+        profile["workflows"] = [r["value"] for r in workflows]
+
+    # Security posture
+    posture = conn.execute(
+        "SELECT value FROM memory WHERE key='security_posture'"
+    ).fetchone()
+    if posture:
+        profile["security_posture"] = posture["value"]
+
+    # Feedback summary
+    stats = get_feedback_stats()
+    if stats:
+        profile["feedback_summary"] = [
+            {"action": r["action"], "avg_rating": round(r["avg_rating"], 1), "count": r["count"]}
+            for r in stats
+        ]
+
+    conn.close()
+    return profile
+
+# ── skill matching ───────────────────────────────────────────────────────────
+def find_skill(natural_language):
+    conn = get_db()
+    search = natural_language.lower()
+    keywords = set(re.findall(r'\w+', search))
+
+    rows = conn.execute("SELECT * FROM skills").fetchall()
+    best_match = None
+    best_score = 0
+
+    for row in rows:
+        tags = set(row["tags"].lower().split(","))
+        desc_words = set(row["description"].lower().split())
+        name_words = set(row["name"].lower().split("_"))
+
+        # Score based on keyword overlap
+        score = len(keywords & tags) * 2 + len(keywords & desc_words) + len(keywords & name_words) * 1.5
+
+        if score > best_score:
+            best_score = score
+            best_match = row
+
+    conn.close()
+    return best_match if best_score >= 2 else None
+
+def execute_skill(skill):
+    """Parse and return the steps of a skill for the agent to execute."""
+    steps = json.loads(skill["steps"])
+    caps = json.loads(skill["requires_caps"])
+    return {
+        "name": skill["name"],
+        "description": skill["description"],
+        "steps": steps,
+        "required_capabilities": caps,
+        "risk_level": skill["risk_level"],
+    }
+
+def record_skill_use(skill_name):
+    conn = get_db()
+    conn.execute(
+        "UPDATE skills SET use_count = use_count + 1, last_used = datetime('now') WHERE name = ?",
+        (skill_name,),
+    )
+    conn.commit()
+    conn.close()
+
+# ── knowledge lookup ─────────────────────────────────────────────────────────
+def lookup(topic):
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT * FROM knowledge WHERE topic LIKE ? OR content LIKE ? OR tags LIKE ? ORDER BY confidence DESC LIMIT 5",
+        (f"%{topic}%", f"%{topic}%", f"%{topic}%"),
+    ).fetchall()
+    conn.close()
+    return rows
+
+def add_knowledge(category, topic, content, tags="", confidence=1.0):
+    conn = get_db()
+    conn.execute(
+        "INSERT OR REPLACE INTO knowledge (category, topic, content, tags, confidence, source, updated_at) VALUES (?,?,?,?,?,'learned',datetime('now'))",
+        (category, topic, content, tags, confidence),
+    )
+    conn.commit()
+    conn.close()
+
+# ── context management ───────────────────────────────────────────────────────
+class SessionContext:
+    """Maintain working memory for the current agent session."""
+
+    def __init__(self):
+        self.history = []
+        self.working_memory = {}
+        self.session_start = datetime.now(timezone.utc).isoformat()
+
+    def add_turn(self, role, content):
+        self.history.append({
+            "role": role,
+            "content": content[:512],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        })
+        if len(self.history) > 50:
+            self.history = self.history[-50:]
+
+    def set_working(self, key, value):
+        self.working_memory[key] = value
+
+    def get_working(self, key, default=None):
+        return self.working_memory.get(key, default)
+
+    def get_context_summary(self):
+        return {
+            "session_start": self.session_start,
+            "turns": len(self.history),
+            "working_keys": list(self.working_memory.keys()),
+            "recent": [h["content"][:80] for h in self.history[-5:]],
+        }
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+def main():
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS Agent Learning System")
+    ap.add_argument("command", nargs="?", default="profile")
+    ap.add_argument("--key", help="Memory key")
+    ap.add_argument("--value", help="Memory value")
+    ap.add_argument("--type", default="fact", help="Memory type")
+    ap.add_argument("--rating", type=int, help="Feedback rating (1-5)")
+    ap.add_argument("--search", help="Search term")
+    args = ap.parse_args()
+
+    if args.command == "remember" and args.key and args.value:
+        remember(args.key, args.value, args.type)
+        print(f"Remembered: {args.key} = {args.value}")
+
+    elif args.command == "recall":
+        results = recall(args.type, args.search)
+        for r in results:
+            print(f"  [{r['memory_type']}] {r['key']}: {r['value'][:80]}")
+
+    elif args.command == "profile":
+        profile = build_user_profile()
+        print(json.dumps(profile, indent=2))
+
+    elif args.command == "feedback" and args.key and args.rating:
+        record_feedback(args.key, args.value or "", args.rating)
+        print(f"Feedback recorded: {args.key} rated {args.rating}/5")
+
+    elif args.command == "skill" and args.search:
+        skill = find_skill(args.search)
+        if skill:
+            result = execute_skill(skill)
+            print(json.dumps(result, indent=2))
+        else:
+            print("No matching skill found.")
+
+    elif args.command == "knowledge" and args.search:
+        results = lookup(args.search)
+        for r in results:
+            print(f"\n  [{r['category']}] {r['topic']}")
+            print(f"  {r['content'][:200]}")
+
+    else:
+        print("Usage: lastxos-agent-learn {remember|recall|profile|feedback|skill|knowledge}")
+
+if __name__ == "__main__":
+    main()

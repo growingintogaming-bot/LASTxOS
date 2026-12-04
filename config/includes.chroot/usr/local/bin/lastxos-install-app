@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    steam)
+        app_id=com.valvesoftware.Steam
+        app_name=Steam
+        ;;
+    bottles)
+        app_id=com.usebottles.bottles
+        app_name=Bottles
+        ;;
+    *)
+        printf '%s\n' "Usage: lastxos-install-app steam|bottles" >&2
+        exit 2
+        ;;
+esac
+
+if command -v zenity >/dev/null 2>&1; then
+    zenity --question --title="Install $app_name" \
+        --text="Install $app_name from Flathub for this user?" || exit 0
+fi
+
+flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user -y flathub "$app_id"

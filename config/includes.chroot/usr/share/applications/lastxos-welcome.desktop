@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Welcome to LASTxOS
+Comment=Read the LASTxOS quick start guide
+Icon=lastxos-logo
+Exec=xdg-open file:///usr/share/doc/lastxos/welcome.html
+Terminal=false
+Categories=System;Documentation;
+Keywords=help;welcome;install;

@@ -1,0 +1,7 @@
+#!/bin/sh
+
+printf '%s\n' "LASTxOS 1"
+printf 'Kernel: %s\n' "$(uname -r)"
+printf 'Architecture: %s\n' "$(uname -m)"
+printf 'Desktop: XFCE\n'
+printf 'Base: Debian 13 (Trixie)\n'

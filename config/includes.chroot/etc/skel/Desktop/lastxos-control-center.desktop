@@ -1,0 +1,8 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=LASTxOS Control Center
+Comment=Manage and protect this computer
+Icon=lastxos-logo
+Exec=lastxos-control-center
+Terminal=false
