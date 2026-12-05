@@ -16,7 +16,7 @@ lb config noauto \
     --security true \
     --updates true \
     --apt-recommends true \
-    --apt-options "-y --allow-change-held-packages -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold -o DPkg::Options::=--no-triggers -o DPkg::Options::=--abort-on-upstream-changes" \
+    --apt-options "-y --allow-change-held-packages --allow-remove-essential -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 -o DPkg::Options::=--force-confdef -o DPkg::Options::=--force-confold -o DPkg::Options::=--force-depends -o DPkg::Options::=--no-triggers" \
     --debconf-frontend noninteractive \
     --debconf-priority critical \
     --memtest none \
