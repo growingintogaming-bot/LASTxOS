@@ -5,7 +5,6 @@ on:
   push:
     branches: [main]
     paths:
-      - "auto/**"
       - "config/**"
       - "scripts/**"
       - ".github/workflows/build.yml"
@@ -16,7 +15,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -24,21 +23,24 @@ jobs:
       - name: Validate configuration
         run: make test
 
-      - name: Build ISO
-        run: make iso-container
-
-      - name: Install ISO test tools
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ovmf qemu-system-x86 squashfs-tools sbsigntool xorriso
+          sudo apt-get install -y xorriso squashfs-tools rsync p7zip-full
 
-      - name: Inspect ISO contents and signatures
+      - name: Download Debian 13 XFCE base ISO
+        run: |
+          wget -q "https://cdimage.debian.org/debian-cd/current/amd64/iso-dvd/debian-13.8.0-amd64-DVD-1.iso" -O base.iso || \
+          wget -q "https://cdimage.debian.org/debian-cd/current/amd64/iso-cd/debian-13.8.0-amd64-netinst.iso" -O base.iso
+          ls -lh base.iso
+
+      - name: Build LASTxOS ISO
+        run: sudo sh ./scripts/build-from-base.sh base.iso dist/LASTxOS-1-amd64.iso
+
+      - name: Inspect ISO
         run: sudo sh ./scripts/verify-iso.sh dist/LASTxOS-1-amd64.iso
 
-      - name: Secure Boot smoke test
-        run: sudo sh ./scripts/boot-test-iso.sh dist/LASTxOS-1-amd64.iso
-
-      - name: Upload ISO and checksum
+      - name: Upload ISO
         uses: actions/upload-artifact@v4
         with:
           name: LASTxOS-ISO

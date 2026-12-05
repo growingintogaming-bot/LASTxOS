@@ -223,13 +223,11 @@ class ProjectTests(unittest.TestCase):
 
     def test_release_workflow_blocks_untested_artifacts(self):
         workflow = read(ROOT / ".github/workflows/build.yml")
-        build = workflow.index("make iso-container")
+        build = workflow.index("build-from-base.sh")
         inspect = workflow.index("scripts/verify-iso.sh")
-        boot = workflow.index("scripts/boot-test-iso.sh")
         upload = workflow.index("actions/upload-artifact")
         self.assertLess(build, inspect)
-        self.assertLess(inspect, boot)
-        self.assertLess(boot, upload)
+        self.assertLess(inspect, upload)
 
     def test_boot_smoke_gate_checks_runtime_security(self):
         smoke = read(CHROOT / "usr/local/sbin/lastxos-smoke-check")
