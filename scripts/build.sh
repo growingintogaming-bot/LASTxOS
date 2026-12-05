@@ -51,12 +51,7 @@ set +e
 lb chroot_archives 2>&1 | tee archives.log
 set -e
 
-printf '%s\n' "=== Stage 3: Chroot package lists ==="
-set +e
-lb chroot_package-lists 2>&1 | tee packagelists.log
-set -e
-
-printf '%s\n' "=== Stage 4: Chroot install packages ==="
+printf '%s\n' "=== Stage 3: Chroot install packages ==="
 set +e
 lb chroot_install-packages 2>&1 | tee install.log
 install_rc=$?
@@ -85,17 +80,17 @@ FIX
     fi
 fi
 
-printf '%s\n' "=== Stage 5: Chroot includes ==="
+printf '%s\n' "=== Stage 4: Chroot includes ==="
 set +e
 lb chroot_includes 2>&1 | tee includes.log
 set -e
 
-printf '%s\n' "=== Stage 6: Chroot hooks ==="
+printf '%s\n' "=== Stage 5: Chroot hooks ==="
 set +e
 lb chroot_hooks 2>&1 | tee hooks.log
 set -e
 
-printf '%s\n' "=== Stage 7: Binary ISO ==="
+printf '%s\n' "=== Stage 6: Binary ISO ==="
 set +e
 lb binary 2>&1 | tee binary.log
 binary_rc=$?
