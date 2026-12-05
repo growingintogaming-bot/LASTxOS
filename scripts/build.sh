@@ -80,6 +80,16 @@ FIX
     fi
 fi
 
+# Free disk space before ISO creation
+printf '%s\n' "=== Cleaning up disk space ==="
+rm -rf "$build_dir"/cache/* 2>/dev/null || true
+rm -rf "$build_dir"/chroot/var/cache/apt/archives/*.deb 2>/dev/null || true
+rm -rf "$build_dir"/chroot/var/lib/apt/lists/* 2>/dev/null || true
+rm -rf "$build_dir"/*.log 2>/dev/null || true
+rm -rf "$build_dir"/chroot/var/log/*.log 2>/dev/null || true
+rm -rf "$build_dir"/chroot/var/tmp/* 2>/dev/null || true
+df -h /
+
 printf '%s\n' "=== Stage 4: Binary ISO ==="
 set +e
 lb binary 2>&1 | tee binary.log
