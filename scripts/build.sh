@@ -51,7 +51,12 @@ set +e
 lb chroot_archives 2>&1 | tee archives.log
 set -e
 
-printf '%s\n' "=== Stage 3: Chroot install packages ==="
+printf '%s\n' "=== Stage 3: Chroot includes ==="
+set +e
+lb chroot_includes 2>&1 | tee includes.log
+set -e
+
+printf '%s\n' "=== Stage 4: Chroot install packages ==="
 set +e
 lb chroot_install-packages 2>&1 | tee install.log
 install_rc=$?
@@ -79,11 +84,6 @@ FIX
         chroot chroot apt-get -y -f install 2>/dev/null || true
     fi
 fi
-
-printf '%s\n' "=== Stage 4: Chroot includes ==="
-set +e
-lb chroot_includes 2>&1 | tee includes.log
-set -e
 
 printf '%s\n' "=== Stage 5: Chroot hooks ==="
 set +e
