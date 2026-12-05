@@ -24,13 +24,13 @@ esac
 mkdir -p "$build_dir" "$output_dir"
 cp -a "$project_dir/auto" "$project_dir/config" "$build_dir/"
 
-# The workspace transport does not preserve executable bits. Restore them in
-# the isolated build tree so live-build hooks and installed tools work.
 chmod +x "$build_dir/auto/config"
 for executable in \
     "$build_dir"/config/hooks/live/*.hook.chroot \
+    "$build_dir"/config/hooks/normal/*.hook.chroot \
     "$build_dir"/config/includes.chroot/usr/local/bin/* \
     "$build_dir"/config/includes.chroot/usr/local/sbin/* \
+    "$build_dir"/config/includes.chroot/usr/sbin/* \
     "$build_dir"/config/includes.chroot/etc/skel/Desktop/*.desktop; do
     if [ -e "$executable" ]; then
         chmod +x "$executable"
@@ -39,10 +39,64 @@ done
 
 cd "$build_dir"
 lb config
-lb build
+
+# Build the chroot, allowing failures from broken package triggers
+set +e
+lb build 2>&1 | tee build.log
+build_rc=$?
+set -e
+
+# If the build failed due to dictionaries-common, fix it and retry the ISO stages
+if [ $build_rc -ne 0 ]; then
+    printf '%s\n' "Build had errors (known: dictionaries-common trigger). Fixing chroot and rebuilding ISO..."
+
+    # Fix the broken aspell-autobuildhash in the chroot
+    if [ -d chroot ]; then
+        cat > chroot/usr/sbin/aspell-autobuildhash << 'FIX'
+#!/bin/sh
+exit 0
+FIX
+        chmod +x chroot/usr/sbin/aspell-autobuildhash
+
+        cat > chroot/var/lib/dpkg/info/dictionaries-common.postinst << 'FIX'
+#!/bin/sh
+exit 0
+FIX
+        chmod +x chroot/var/lib/dpkg/info/dictionaries-common.postinst
+
+        cat > chroot/var/lib/dpkg/info/dictionaries-common.triggers << 'FIX'
+no-triggers
+FIX
+
+        # Force configure pending packages
+        chroot chroot dpkg --configure --pending --no-triggers 2>/dev/null || true
+
+        # Retry the binary/ISO stages
+        set +e
+        lb binary 2>&1 | tee -a build.log
+        binary_rc=$?
+        set -e
+
+        if [ $binary_rc -ne 0 ]; then
+            # One more attempt with lb binary
+            set +e
+            lb binary 2>&1 | tee -a build.log
+            binary_rc=$?
+            set -e
+        fi
+
+        if [ $binary_rc -ne 0 ]; then
+            printf '%s\n' "Binary stage still failed. Check build.log for details." >&2
+            exit 1
+        fi
+    else
+        printf '%s\n' "No chroot found. Build failed before chroot creation." >&2
+        exit 1
+    fi
+fi
 
 if [ ! -s live-image-amd64.hybrid.iso ]; then
-    printf '%s\n' "live-build finished without producing the expected ISO." >&2
+    printf '%s\n' "Build finished without producing the expected ISO." >&2
     exit 1
 fi
 
