@@ -66,8 +66,7 @@ for setting in "--distribution trixie" "--uefi-secure-boot enable"; do
 done
 
 for package in linux-image-amd64 shim-signed grub-efi-amd64-signed calamares \
-    unattended-upgrades apparmor apparmor-utils ufw flatpak gnome-software \
-    gamemode zram-tools aria2; do
+    unattended-upgrades apparmor apparmor-utils ufw gamemode zram-tools aria2; do
     if ! grep -Fxq -- "$package" "$project_dir/config/package-lists/desktop.list.chroot"; then
         printf 'Missing required package: %s\n' "$package" >&2
         exit 1

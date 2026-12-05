@@ -21,21 +21,10 @@ calamares-settings-debian
 
 # Core apps
 firefox-esr
-evince
 file-roller
 thunar-archive-plugin
-mousepad
-ristretto
 
 # Software center
-gnome-software
-gnome-software-plugin-deb
-gnome-software-plugin-flatpak
-gnome-software-plugin-fwupd
-packagekit
-flatpak
-xdg-desktop-portal
-xdg-desktop-portal-gtk
 synaptic
 
 # Hardware and connectivity

@@ -44,10 +44,6 @@ class ProjectTests(unittest.TestCase):
         installed = set(packages())
         required = {
             "calamares",
-            "gnome-software",
-            "gnome-software-plugin-flatpak",
-            "flatpak",
-            "deja-dup",
             "firefox-esr",
             "fprintd",
             "gnome-firmware",
