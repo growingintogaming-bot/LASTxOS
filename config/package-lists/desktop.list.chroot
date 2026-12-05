@@ -12,6 +12,7 @@ papirus-icon-theme
 fonts-noto
 fonts-noto-color-emoji
 fonts-liberation
+fonts-dejavu
 linux-image-amd64
 shim-signed
 grub-efi-amd64-signed
@@ -19,12 +20,32 @@ mokutil
 calamares
 calamares-settings-debian
 
-# Core apps
+# Browser, office, media, and files
 firefox-esr
+chromium
+libreoffice-writer
+libreoffice-calc
+libreoffice-impress
+vlc
+evince
 file-roller
 thunar-archive-plugin
+mousepad
+ristretto
+thunderbird
+simple-scan
+gnome-calculator
+gnote
 
-# Software center
+# Software center and sandboxed applications
+gnome-software
+gnome-software-plugin-deb
+gnome-software-plugin-flatpak
+gnome-software-plugin-fwupd
+packagekit
+flatpak
+xdg-desktop-portal
+xdg-desktop-portal-gtk
 synaptic
 
 # Hardware and connectivity
@@ -44,12 +65,18 @@ system-config-printer
 pavucontrol
 gnome-firmware
 power-profiles-daemon
+thermald
 fprintd
 libpam-fprintd
+bolt
+iio-sensor-proxy
+switcheroo-control
+mesa-utils
 mesa-vulkan-drivers
 mesa-va-drivers
 mesa-vdpau-drivers
 vulkan-tools
+intel-media-va-driver
 
 # Recovery and administration
 gparted
@@ -61,6 +88,8 @@ smartmontools
 testdisk
 timeshift
 deja-dup
+keepassxc-full
+gufw
 sudo
 curl
 wget
@@ -78,77 +107,150 @@ libpam-pwquality
 auditd
 zram-tools
 zenity
+inxi
 pciutils
 usbutils
 lshw
 
-# Gaming essentials
+# Gaming — performance
 gamemode
 mangohud
+lutris
+wine
+wine64
+winetricks
+dxvk-wine64
 libgamemode0
 libgamemodeauto0
-dxvk-wine64
 
-# Download managers
+# Gaming — drivers & compatibility
+
+# Fastest download managers
 aria2
 axel
+uget
 
-# Security toolkit — essential
+# Fastest browsers
+
+# Network speed
+resolvconf
+ethtool
+net-tools
+bind9-dnsutils
+
+# Security toolkit — reconnaissance
 nmap
 masscan
-bind9-dnsutils
 whois
 hping3
+
+# Security toolkit — web testing
 sqlmap
 nikto
 gobuster
 wfuzz
 dirb
+
+# Security toolkit — wireless
 aircrack-ng
+reaver
 macchanger
+
+# Security toolkit — password attacks
 john
+john-data
+hashcat
 hydra
 crunch
+cewl
+
+# Security toolkit — forensics
 sleuthkit
+autopsy
 foremost
 binwalk
+scalpel
+
+# Security toolkit — reverse engineering
 gdb
 strace
 ltrace
 checksec
+
+# Security toolkit — network analysis
 wireshark
 tcpdump
 socat
 netcat-openbsd
 proxychains4
+dsniff
 ettercap-text-only
 bettercap
-tor
 
-# Development
+# Security toolkit — anonymity
+tor
+torbrowser-launcher
+
+# Development & scripting
 build-essential
 python3-pip
 python3-venv
+ruby
+perl
+nodejs
 tmux
 vim
 
-# System utilities
+# Premium tools — image & graphics
+gimp
+inkscape
+shotwell
+darktable
+
+# Premium tools — audio & video
+audacity
+obs-studio
+handbrake
+
+# Premium tools — productivity
+gnome-calendar
+
+# Premium tools — archive & compression
+p7zip-full
+p7zip-rar
+unrar
+zip
+unzip
+
+# Premium tools — system utilities
+flameshot
 htop
 iotop
 ncdu
-scrot
+gnome-system-monitor
+baobab
+
+# Premium tools — media
+clementine
+strawberry
+transmission-gtk
+cheese
+
+# Premium tools — clipboard & productivity
+clipit
 xdotool
+scrot
 imagemagick
 tesseract-ocr
 tesseract-ocr-eng
+
+# Premium tools — PDF & documents
+okular
+xournalpp
+
+# Voice & visual
 espeak-ng
 alsa-utils
 python3-pil
-clipit
-flameshot
-baobab
-gnome-calculator
 
-# Network speed
-ethtool
-net-tools
+# Network

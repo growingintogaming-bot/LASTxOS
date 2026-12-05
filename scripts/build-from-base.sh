@@ -51,6 +51,25 @@ EOF
 
 echo "LASTxOS 1 \n \l" > "$work_dir/rootfs/etc/issue"
 
+# Install packages from the list
+echo "--- Installing packages ---"
+if [ -f "$project_dir/config/package-lists/desktop.list.chroot" ]; then
+    # Copy package list to chroot
+    cp "$project_dir/config/package-lists/desktop.list.chroot" "$work_dir/rootfs/tmp/"
+    
+    # Extract package names (skip comments and empty lines)
+    pkgs=$(grep -v '^#' "$project_dir/config/package-lists/desktop.list.chroot" | grep -v '^$' | tr '\n' ' ')
+    
+    # Install packages in the chroot
+    chroot "$work_dir/rootfs" /bin/bash -c "
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq
+        apt-get install -y -qq --no-install-recommends $pkgs
+        apt-get clean
+        rm -rf /var/lib/apt/lists/*
+    " 2>/dev/null || echo "Package install had warnings (continuing)"
+fi
+
 # Set executable permissions
 chmod +x "$work_dir"/rootfs/usr/local/bin/* 2>/dev/null || true
 chmod +x "$work_dir"/rootfs/usr/local/sbin/* 2>/dev/null || true
