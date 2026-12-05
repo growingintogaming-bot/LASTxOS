@@ -40,17 +40,31 @@ done
 cd "$build_dir"
 lb config
 
-# Build the chroot, allowing failures from broken package triggers
+# Build in stages so we can recover from known package errors
+printf '%s\n' "=== Stage 1: Bootstrap ==="
 set +e
-lb build 2>&1 | tee build.log
-build_rc=$?
+lb bootstrap 2>&1 | tee bootstrap.log
 set -e
 
-# If the build failed due to dictionaries-common, fix it and retry the ISO stages
-if [ $build_rc -ne 0 ]; then
-    printf '%s\n' "Build had errors (known: dictionaries-common trigger). Fixing chroot and rebuilding ISO..."
+printf '%s\n' "=== Stage 2: Chroot archives ==="
+set +e
+lb chroot_archives 2>&1 | tee archives.log
+set -e
 
-    # Fix the broken aspell-autobuildhash in the chroot
+printf '%s\n' "=== Stage 3: Chroot package lists ==="
+set +e
+lb chroot_package-lists 2>&1 | tee packagelists.log
+set -e
+
+printf '%s\n' "=== Stage 4: Chroot install packages ==="
+set +e
+lb chroot_install-packages 2>&1 | tee install.log
+install_rc=$?
+set -e
+
+# Fix dictionaries-common if it failed
+if [ $install_rc -ne 0 ]; then
+    printf '%s\n' "Package install had errors. Fixing dictionaries-common..."
     if [ -d chroot ]; then
         cat > chroot/usr/sbin/aspell-autobuildhash << 'FIX'
 #!/bin/sh
@@ -64,35 +78,40 @@ exit 0
 FIX
         chmod +x chroot/var/lib/dpkg/info/dictionaries-common.postinst
 
-        cat > chroot/var/lib/dpkg/info/dictionaries-common.triggers << 'FIX'
-no-triggers
-FIX
+        echo "no-triggers" > chroot/var/lib/dpkg/info/dictionaries-common.triggers
 
-        # Force configure pending packages
         chroot chroot dpkg --configure --pending --no-triggers 2>/dev/null || true
-
-        # Retry the binary/ISO stages
-        set +e
-        lb binary 2>&1 | tee -a build.log
-        binary_rc=$?
-        set -e
-
-        if [ $binary_rc -ne 0 ]; then
-            # One more attempt with lb binary
-            set +e
-            lb binary 2>&1 | tee -a build.log
-            binary_rc=$?
-            set -e
-        fi
-
-        if [ $binary_rc -ne 0 ]; then
-            printf '%s\n' "Binary stage still failed. Check build.log for details." >&2
-            exit 1
-        fi
-    else
-        printf '%s\n' "No chroot found. Build failed before chroot creation." >&2
-        exit 1
+        chroot chroot apt-get -y -f install 2>/dev/null || true
     fi
+fi
+
+printf '%s\n' "=== Stage 5: Chroot includes ==="
+set +e
+lb chroot_includes 2>&1 | tee includes.log
+set -e
+
+printf '%s\n' "=== Stage 6: Chroot hooks ==="
+set +e
+lb chroot_hooks 2>&1 | tee hooks.log
+set -e
+
+printf '%s\n' "=== Stage 7: Binary ISO ==="
+set +e
+lb binary 2>&1 | tee binary.log
+binary_rc=$?
+set -e
+
+if [ $binary_rc -ne 0 ]; then
+    printf '%s\n' "Binary stage failed. Retrying..."
+    set +e
+    lb binary 2>&1 | tee -a binary.log
+    binary_rc=$?
+    set -e
+fi
+
+if [ $binary_rc -ne 0 ]; then
+    printf '%s\n' "Binary stage failed after retry." >&2
+    exit 1
 fi
 
 if [ ! -s live-image-amd64.hybrid.iso ]; then
