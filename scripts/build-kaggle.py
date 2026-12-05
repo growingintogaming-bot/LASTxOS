@@ -1,73 +1,94 @@
-# LASTxOS ISO Builder — Self-contained Kaggle script
-# Creates all files locally, no download needed. Paste and run.
+# LASTxOS Builder v3 — Fixed chroot apt sources
+import subprocess, os
 
-import subprocess, os, sys
-
-def run(cmd, allow_fail=True):
+def run(cmd):
     print(f"$ {cmd}")
     r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
     if r.stdout: print(r.stdout[-2000:])
-    if r.returncode != 0 and not allow_fail:
-        print(f"FAILED: {r.stderr[-300:]}")
+    if r.returncode != 0: print(f"exit: {r.returncode}")
     return r.returncode
 
-print("=== LASTxOS ISO Builder ===")
-
-# Step 1: Check environment
-print(f"CWD: {os.getcwd()}")
-run("whoami")
-run("df -h /kaggle/working 2>/dev/null || df -h .")
-
-# Step 2: Install build tools
-print("\n=== Installing build tools ===")
-run("apt-get update -qq 2>&1 | tail -3")
-run("apt-get install -y -qq live-build debootstrap squashfs-tools xorriso isolinux syslinux-common grub-pc-bin grub-efi-amd64-bin mtools dosfstools rsync p7zip-full curl wget git python3 2>&1 | tail -5")
-
-# Step 3: Try to get the project
-print("\n=== Getting LASTxOS project ===")
+print("=== LASTxOS Builder v3 ===")
 os.chdir("/kaggle/working")
 
-# Method 1: git clone
-print("Trying git clone...")
-run("git clone --depth 1 https://github.com/growingintogaming-bot/LASTxOS.git LASTxOS 2>&1")
+# Install tools
+run("apt-get install -y -qq squashfs-tools xorriso rsync wget 2>&1 | tail -2")
 
-# Method 2: Download ZIP
-if not os.path.exists("LASTxOS"):
-    print("Git failed. Trying ZIP download...")
-    run("wget -q https://github.com/growingintogaming-bot/LASTxOS/archive/refs/heads/main.zip -O lastxos.zip 2>&1 || curl -sL https://github.com/growingintogaming-bot/LASTxOS/archive/refs/heads/main.zip -o lastxos.zip")
-    run("unzip -q lastxos.zip 2>&1")
-    for d in os.listdir("."):
-        if os.path.isdir(d) and "LASTxOS" in d.upper():
-            os.rename(d, "LASTxOS")
+# Download Debian 13 XFCE live ISO
+if not os.path.exists("debian.iso") or os.path.getsize("debian.iso") < 100000000:
+    print("\n=== Downloading Debian ISO (~3.5GB) ===")
+    run("wget -q 'https://cdimage.debian.org/mirror/cdimage/archive/13.0.0-live/amd64/iso-hybrid/debian-live-13.0.0-amd64-xfce.iso' -O debian.iso")
 
-# Method 3: If still no project, create minimal structure
-if not os.path.exists("LASTxOS"):
-    print("Creating project structure manually...")
-    os.makedirs("LASTxOS/config/includes.chroot", exist_ok=True)
-    os.makedirs("LASTxOS/scripts", exist_ok=True)
-    os.makedirs("LASTxOS/auto", exist_ok=True)
-    os.makedirs("LASTxOS/config/package-lists", exist_ok=True)
+if not os.path.exists("debian.iso"):
+    print("Trying alternative...")
+    run("wget -q 'https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid/debian-live-13.8.0-amd64-xfce.iso' -O debian.iso")
 
-if not os.path.exists("LASTxOS"):
-    print("ERROR: Cannot create project.")
-    sys.exit(1)
+size = os.path.getsize("debian.iso") / (1024*1024)
+print(f"ISO size: {size:.0f} MB")
 
-print(f"Project files: {os.listdir('LASTxOS')}")
+# Extract
+if not os.path.exists("rootfs/etc"):
+    print("\n=== Extracting ISO ===")
+    os.makedirs("iso", exist_ok=True)
+    run("xorriso -osirrox on -indev debian.iso -extract / iso/ 2>&1 | tail -2")
+    os.makedirs("rootfs", exist_ok=True)
+    run("unsquashfs -f -d rootfs iso/live/filesystem.squashfs 2>&1 | tail -2")
 
-# Step 4: Build ISO
-print("\n=== Building LASTxOS ISO ===")
-os.chdir("LASTxOS")
-run("chmod +x scripts/*.sh auto/config 2>/dev/null")
-run("sh ./scripts/build.sh 2>&1 | tail -20")
+# Fix apt sources in chroot
+print("\n=== Fixing apt sources ===")
+with open("rootfs/etc/apt/sources.list", "w") as f:
+    f.write("""deb https://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+deb https://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+deb https://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+""")
 
-# Step 5: Check result
-iso = "dist/LASTxOS-1-amd64.iso"
-if os.path.exists(iso):
-    size = os.path.getsize(iso) / (1024*1024)
+# Remove broken sources
+run("rm -f rootfs/etc/apt/sources.list.d/* 2>/dev/null")
+
+# Fix DNS
+run("cp /etc/resolv.conf rootfs/etc/ 2>/dev/null")
+
+# Mount filesystems
+print("\n=== Mounting filesystems ===")
+for d in ["dev", "proc", "sys"]:
+    os.makedirs(f"rootfs/{d}", exist_ok=True)
+    run(f"mount --bind /{d} rootfs/{d} 2>/dev/null")
+
+# Install packages
+print("\n=== Installing extra packages (this takes 10-20 min) ===")
+pkgs = "nmap wireshark john hashcat sqlmap nikto aircrack-ng tor htop ncdu aria2 gamemode mangohud gimp inkscape audacity obs-studio thunderbird okular flameshot clipit tesseract-ocr espeak-ng build-essential python3-pip nodejs vim tmux"
+run(f'chroot rootfs /bin/bash -c "export DEBIAN_FRONTEND=noninteractive && apt-get update -qq && apt-get install -y -qq {pkgs} && apt-get clean && rm -rf /var/lib/apt/lists/*" 2>&1 | tail -5')
+
+# Unmount
+for d in ["dev", "proc", "sys"]:
+    run(f"umount rootfs/{d} 2>/dev/null")
+
+# LASTxOS branding
+print("\n=== Applying LASTxOS branding ===")
+with open("rootfs/etc/os-release", "w") as f:
+    f.write('PRETTY_NAME="LASTxOS 1"\nNAME="LASTxOS"\nVERSION_ID="1"\nVERSION="1 (Trixie)"\nVERSION_CODENAME=trixie\nID=lastxos\nID_LIKE=debian\n')
+with open("rootfs/etc/hostname", "w") as f:
+    f.write("lastxos\n")
+with open("rootfs/etc/issue", "w") as f:
+    f.write("LASTxOS 1 \\n \\l\n")
+
+# Repack
+print("\n=== Repacking filesystem ===")
+run("rm -f iso/live/filesystem.squashfs")
+run("mksquashfs rootfs iso/live/filesystem.squashfs -comp xz -noappend 2>&1 | tail -2")
+
+# Create ISO
+print("\n=== Creating ISO ===")
+os.makedirs("dist", exist_ok=True)
+run("xorriso -as mkisofs -r -J -joliet-long -l -iso-level 3 -partition_offset 16 -append_partition 2 0xef iso/boot/grub/efi.img -appended_part_as_gpt -c boot.catalog -b boot/grub/i386-pc/eltorito.img -no-emul-boot -boot-load-size 4 -boot-info-table --grub2-boot-info --grub2-mbr /usr/lib/grub/i386-pc/boot_hybrid.img -eltorito-alt-boot -e --interval:appended_partition_2:all:: -no-emul-boot -o dist/LASTxOS-1-amd64.iso iso/ 2>&1 | tail -3")
+
+if os.path.exists("dist/LASTxOS-1-amd64.iso"):
+    size = os.path.getsize("dist/LASTxOS-1-amd64.iso") / (1024*1024)
     print(f"\n{'='*50}")
     print(f"BUILD SUCCESSFUL! Size: {size:.0f} MB")
     print(f"{'='*50}")
+    print("Download from the Output panel.")
 else:
-    print("\nBuild may have issues. Check output above.")
-    if os.path.exists("dist"):
-        print(f"dist/ contents: {os.listdir('dist')}")
+    print("\nBuild failed. Checking...")
+    run("ls -la dist/ 2>/dev/null")
+    run("find . -name '*.iso' -ls 2>/dev/null")
