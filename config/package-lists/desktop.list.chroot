@@ -61,7 +61,6 @@ smartmontools
 testdisk
 timeshift
 deja-dup
-gufw
 sudo
 curl
 wget
