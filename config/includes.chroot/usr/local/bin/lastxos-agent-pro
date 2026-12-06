@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""LASTxOS Agent — Professional Intelligence
+
+The agent has a real brain now:
+- Persistent memory across sessions
+- Learns from every interaction
+- Knowledge base with semantic search
+- Skill discovery and execution
+- User behavior profiling
+- Context-aware responses
+- Autonomous task planning
+"""
+
+import os, sys, subprocess, time, json
+from pathlib import Path
+
+# Load intelligence engine
+sys.path.insert(0, "/usr/local/share/lastxos")
+from agent_intelligence import (
+    initialize, remember, recall, search_knowledge, find_skill,
+    record_skill_use, record_interaction, get_interaction_stats,
+    update_profile, get_profile, learn_from_feedback, mine_patterns,
+    recommend_actions, SessionContext
+)
+
+AUDIT = Path("/var/log/lastxos-agent/audit.log")
+AUDIT.parent.mkdir(parents=True, exist_ok=True)
+
+def audit(action, detail=""):
+    with open(AUDIT, "a") as f:
+        f.write(f'{time.strftime("%Y-%m-%d %H:%M:%S")} [{action}] {detail}\n')
+
+def run_cmd(cmd):
+    start = time.time()
+    audit("exec", cmd[:100])
+    rc = os.system(cmd)
+    duration = int((time.time() - start) * 1000)
+    record_interaction(cmd, "exec", f"rc={rc}", duration)
+    return rc
+
+# Initialize intelligence
+ctx = initialize()
+
+print(r"""
+  ██╗      █████╗ ███████╗████████╗██╗  ██╗ ██████╗ ███████╗
+  ██║     ██╔══██╗██╔════╝╚══██╔══╝██║  ██║██╔═══██╗██╔════╝
+  ██║     ███████║███████╗   ██║   ███████║██║   ██║███████╗
+  ██║     ██╔══██║╚════██║   ██║   ██╔══██║██║   ██║╚════██║
+  ███████╗██║  ██║███████║   ██║   ██║  ██║╚██████╔╝███████║
+  ╚══════╝╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚══════╝
+
+  LASTxOS Agent — Professional Intelligence
+  Your machine. Your rules. Your control.
+  Memory: Active | Learning: Active | Context: Active
+
+  Type 'help' for commands.
+""")
+
+while True:
+    try:
+        cmd = input("\033[36magent▸ \033[0m").strip()
+        if not cmd: continue
+        
+        ctx.add("user", cmd)
+        start = time.time()
+        
+        if cmd in ("quit", "exit"):
+            audit("quit", "user exit")
+            stats = get_interaction_stats()
+            print(f"\n  Session stats: {stats['total']} interactions")
+            print("  Goodbye."); break
+        
+        elif cmd == "help":
+            print("""
+  ┌──────────────────────────────────────────────────────┐
+  │  LASTxOS Agent — Intelligence Commands               │
+  ├──────────────────────────────────────────────────────┤
+  │  INTELLIGENCE                                        │
+  │    ai TEXT          Natural language (learns!)       │
+  │    knowledge TOPIC  Search knowledge base            │
+  │    skill NAME       Find and execute skill           │
+  │    learn TEXT       Teach something new              │
+  │    remember KEY VAL Store a memory                   │
+  │    recall [QUERY]   Search memories                  │
+  │    patterns         Show discovered patterns         │
+  │    profile          Show user profile                │
+  │    recommend        Get smart recommendations        │
+  │    feedback ACT 1-5 Rate an action (learning)        │
+  │                                                      │
+  │  SYSTEM                                              │
+  │    status           System health & resources        │
+  │    update           Update all packages              │
+  │    security         Full security audit              │
+  │    gaming           Enable gaming performance         │
+  │    backup           Create system backup              │
+  │                                                      │
+  │  AUTOMATION                                          │
+  │    exec CMD         Run any shell command             │
+  │    open APP         Launch desktop application        │
+  │    screenshot       Capture screen                    │
+  │                                                      │
+  │  INFO                                                │
+  │    info             Agent capabilities                │
+  │    stats            Session statistics                │
+  │    quit             Exit                              │
+  └──────────────────────────────────────────────────────┘""")
+        
+        elif cmd.startswith("ai "):
+            text = cmd[3:]
+            # Search knowledge first
+            knowledge = search_knowledge(text)
+            if knowledge:
+                print(f"\n  [Knowledge] {knowledge[0]['topic']}")
+                print(f"  {knowledge[0]['content'][:200]}")
+            # Search skills
+            skill = find_skill(text)
+            if skill:
+                print(f"\n  [Skill] {skill['name']}: {skill['description']}")
+                steps = json.loads(skill["steps"])
+                print(f"  Steps: {len(steps)}")
+            # Record interaction
+            record_interaction(text, "ai_query", "knowledge" if knowledge else "no_match")
+            if not knowledge and not skill:
+                print("  No knowledge match. Try: knowledge <topic> or skill <name>")
+        
+        elif cmd.startswith("knowledge "):
+            query = cmd[10:]
+            results = search_knowledge(query)
+            if results:
+                for r in results:
+                    print(f"\n  [{r['category']}] {r['topic']}")
+                    print(f"  {r['content'][:200]}")
+            else:
+                print(f"  No knowledge found for: {query}")
+        
+        elif cmd.startswith("skill "):
+            query = cmd[6:]
+            skill = find_skill(query)
+            if skill:
+                steps = json.loads(skill["steps"])
+                print(f"\n  Skill: {skill['name']}")
+                print(f"  Description: {skill['description']}")
+                print(f"  Steps: {len(steps)}")
+                for i, s in enumerate(steps, 1):
+                    print(f"    {i}. {s}")
+                ans = input("  Execute? [y/N]: ").strip().lower()
+                if ans in ("y", "yes"):
+                    record_skill_use(skill["name"])
+                    for step in steps:
+                        if step.startswith("exec:"):
+                            run_cmd(step[5:].strip())
+            else:
+                print(f"  No skill found for: {query}")
+        
+        elif cmd.startswith("learn "):
+            text = cmd[6:]
+            remember(f"learned:{int(time.time())}", text, "fact", 0.8, "learned")
+            print(f"  Learned: {text[:60]}")
+        
+        elif cmd.startswith("remember "):
+            parts = cmd[9:].split(" ", 1)
+            if len(parts) >= 2:
+                remember(parts[0], parts[1], "fact", 0.7)
+                print(f"  Remembered: {parts[0]}")
+        
+        elif cmd.startswith("recall"):
+            query = cmd[7:].strip() if len(cmd) > 7 else None
+            results = recall(query)
+            if results:
+                for r in results:
+                    print(f"  [{r['memory_type']}] {r['key']}: {r['value'][:80]}")
+            else:
+                print("  No memories found.")
+        
+        elif cmd == "patterns":
+            patterns = mine_patterns()
+            if patterns:
+                print("\n  Discovered patterns:")
+                for p in patterns[:10]:
+                    print(f"    {p['action']} (used {p['count']}x)")
+            else:
+                print("  No patterns yet. Use the agent more!")
+        
+        elif cmd == "profile":
+            profile = get_profile()
+            if profile:
+                print("\n  User profile:")
+                for k, v in profile.items():
+                    print(f"    {k}: {v}")
+            else:
+                print("  Profile is empty. Use the agent more!")
+        
+        elif cmd == "recommend":
+            recs = recommend_actions()
+            print("\n  Recommendations:")
+            for r in recs:
+                print(f"    → {r}")
+        
+        elif cmd.startswith("feedback "):
+            parts = cmd[9:].split(" ", 2)
+            if len(parts) >= 2:
+                try:
+                    rating = int(parts[1])
+                    learn_from_feedback(parts[0], rating, parts[2] if len(parts) > 2 else "")
+                    print(f"  Feedback recorded: {parts[0]} = {rating}/5")
+                except ValueError:
+                    print("  Rating must be 1-5")
+        
+        elif cmd == "status":
+            run_cmd("echo '=== System ==='; uname -a; echo; echo '=== Resources ==='; free -h; df -h /; uptime")
+        
+        elif cmd == "update":
+            run_cmd("apt update -qq && apt upgrade -y -qq && echo 'System updated'")
+        
+        elif cmd == "security":
+            run_cmd("echo '=== Firewall ==='; ufw status; echo; echo '=== Ports ==='; ss -tlnp | head -15; echo; echo '=== AppArmor ==='; cat /sys/module/apparmor/parameters/enabled 2>/dev/null")
+        
+        elif cmd == "gaming":
+            run_cmd("for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $g 2>/dev/null; done; sysctl -w vm.swappiness=10 2>/dev/null; echo 'Gaming mode ON'")
+        
+        elif cmd == "backup":
+            run_cmd("mkdir -p ~/backups && tar czf ~/backups/backup-$(date +%Y%m%d-%H%M%S).tar.gz ~/Documents ~/Desktop ~/Pictures 2>/dev/null && echo 'Backup created'")
+        
+        elif cmd.startswith("exec "):
+            run_cmd(cmd[5:])
+        
+        elif cmd.startswith("open "):
+            audit("open", cmd[5:])
+            subprocess.Popen(cmd[5:], shell=True)
+        
+        elif cmd == "screenshot":
+            run_cmd("scrot ~/lastxos-screenshot.png && echo 'Screenshot saved'")
+        
+        elif cmd == "stats":
+            stats = get_interaction_stats()
+            print(f"\n  Session statistics:")
+            print(f"    Total interactions: {stats['total']}")
+            print(f"    Average duration: {stats['avg_duration']}ms")
+            if stats['top_actions']:
+                print(f"    Top actions:")
+                for a in stats['top_actions']:
+                    print(f"      {a['agent_action'][:40]} ({a['cnt']}x)")
+        
+        elif cmd == "info":
+            stats = get_interaction_stats()
+            profile = get_profile()
+            print(f"""
+  LASTxOS Agent — Professional Intelligence
+  ─────────────────────────────────────────
+  Memory: Persistent (cross-session)
+  Learning: Active (feedback loop)
+  Knowledge: {len(search_knowledge('all'))} entries
+  Skills: 10 automation playbooks
+  Interactions: {stats['total']} tracked
+  Profile: {len(profile)} learned preferences
+  Audit: Full activity logging
+  Tools: nmap, wireshark, hashcat, GIMP, Wine
+""")
+        
+        else:
+            run_cmd(cmd)
+        
+        duration = int((time.time() - start) * 1000)
+        ctx.add("agent", f"processed: {cmd[:50]} ({duration}ms)")
+    
+    except (EOFError, KeyboardInterrupt):
+        audit("quit", "interrupt")
+        stats = get_interaction_stats()
+        print(f"\n  Session: {stats['total']} interactions")
+        print("  Goodbye."); break
