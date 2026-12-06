@@ -1,0 +1,221 @@
+#!/bin/bash
+# LASTxOS System Utilities — All new professional tools
+# Run: lastxos-tools <command>
+
+case "${1:-help}" in
+    help)
+        echo "
+  LASTxOS Professional Tools
+  ─────────────────────────
+  accessibility    Accessibility settings
+  remote           Remote desktop access
+  virtual          Virtual machines & containers
+  benchmark        System performance benchmark
+  autostart        Manage startup programs
+  clipboard        Clipboard manager
+  nightlight       Blue light filter
+  record           Screen recording
+  hardware         Hardware diagnostics
+  clone            Disk cloning
+  bootrepair       Boot repair
+  firewall         Firewall GUI
+  monitor          Multi-monitor setup
+  power            Power management
+  "
+        ;;
+    
+    accessibility)
+        echo "=== Accessibility Tools ==="
+        echo "Screen reader: orca"
+        echo "Magnifier: wmctrl + zoom"
+        echo "On-screen keyboard: onboard"
+        echo "High contrast: Settings > Appearance > Style"
+        echo "TTS: espeak-ng 'text'"
+        echo ""
+        echo "Launching accessibility settings..."
+        xfce4-settings-manager 2>/dev/null &
+        ;;
+    
+    remote)
+        echo "=== Remote Desktop ==="
+        echo "VNC Server: x11vnc -display :0 -auth guess"
+        echo "VNC Client: remmina"
+        echo "SSH: ssh user@ip"
+        echo "RDP: xrdp"
+        echo ""
+        echo "Install: sudo apt install x11vnc remmina xrdp openssh-server"
+        ;;
+    
+    virtual)
+        echo "=== Virtualization ==="
+        echo "KVM/QEMU: virt-manager"
+        echo "Docker: docker run hello-world"
+        echo "Podman: podman run hello-world"
+        echo "VirtualBox: virtualbox"
+        echo ""
+        echo "Install: sudo apt install qemu-kvm virt-manager docker.io podman"
+        ;;
+    
+    benchmark)
+        echo "=== System Benchmark ==="
+        echo "CPU test (10 sec)..."
+        if command -v sysbench &>/dev/null; then
+            sysbench cpu --cpu-max-prime=20000 run 2>/dev/null | grep "events per second"
+        else
+            echo "  Install sysbench: sudo apt install sysbench"
+        fi
+        echo ""
+        echo "Memory test..."
+        if command -v sysbench &>/dev/null; then
+            sysbench memory run 2>/dev/null | grep "transferred"
+        fi
+        echo ""
+        echo "Disk test..."
+        if command -v dd &>/dev/null; then
+            dd if=/dev/zero of=/tmp/testfile bs=1M count=100 2>&1 | tail -1
+            rm -f /tmp/testfile
+        fi
+        echo ""
+        echo "Network test..."
+        ping -c 3 8.8.8.8 2>/dev/null | tail -1
+        ;;
+    
+    autostart)
+        echo "=== Auto-start Manager ==="
+        echo "Desktop entries:"
+        ls ~/.config/autostart/*.desktop 2>/dev/null || echo "  (none)"
+        echo ""
+        echo "Systemd user services:"
+        systemctl --user list-unit-files --state=enabled 2>/dev/null | head -10
+        echo ""
+        echo "To disable: systemctl --user disable <service>"
+        ;;
+    
+    clipboard)
+        echo "=== Clipboard Manager ==="
+        if command -v copyq &>/dev/null; then
+            echo "Launching CopyQ..."
+            copyq &
+        elif command -v parcellite &>/dev/null; then
+            echo "Launching Parcellite..."
+            parcellite &
+        else
+            echo "Install: sudo apt install copyq"
+        fi
+        ;;
+    
+    nightlight)
+        echo "=== Night Light ==="
+        if command -v redshift &>/dev/null; then
+            echo "Redshift found. Toggling..."
+            pkill redshift 2>/dev/null || redshift -O 4500 &
+            echo "Night light toggled (4500K)"
+        else
+            echo "Install: sudo apt install redshift"
+        fi
+        ;;
+    
+    record)
+        echo "=== Screen Recording ==="
+        if command -v kazam &>/dev/null; then
+            kazam &
+        elif command -v peek &>/dev/null; then
+            peek &
+        elif command -v ffmpeg &>/dev/null; then
+            echo "Recording with ffmpeg (10 sec)..."
+            ffmpeg -video_size 1920x1080 -framerate 25 -f x11grab -i :0.0 -t 10 ~/recording.mp4 2>/dev/null
+            echo "Saved to ~/recording.mp4"
+        else
+            echo "Install: sudo apt install kazam peek"
+        fi
+        ;;
+    
+    hardware)
+        echo "=== Hardware Diagnostics ==="
+        echo "CPU: $(lscpu | grep 'Model name' | cut -d: -f2)"
+        echo "Cores: $(nproc)"
+        echo "Memory: $(free -h | awk '/Mem:/{print $2}')"
+        echo "Disk: $(df -h / | awk 'NR==2{print $2}')"
+        echo "GPU: $(lspci | grep -i vga | cut -d: -f3)"
+        echo ""
+        echo "Temperature:"
+        sensors 2>/dev/null | grep -i temp || echo "  Install lm-sensors"
+        echo ""
+        echo "Disk health:"
+        sudo smartctl -H /dev/sda 2>/dev/null | grep -i result || echo "  Install smartmontools"
+        echo ""
+        echo "Battery:"
+        cat /sys/class/power_supply/BAT*/capacity 2>/dev/null && echo "%" || echo "  No battery"
+        ;;
+    
+    clone)
+        echo "=== Disk Cloning ==="
+        echo "Tools available:"
+        command -v clonezilla &>/dev/null && echo "  Clonezilla: yes" || echo "  Clonezilla: install"
+        command -v dd &>/dev/null && echo "  dd: yes"
+        command -v partclone &>/dev/null && echo "  partclone: yes" || echo "  partclone: install"
+        echo ""
+        echo "Quick clone: sudo dd if=/dev/sda of=/dev/sdb bs=4M status=progress"
+        echo "Image backup: sudo dd if=/dev/sda of=backup.img bs=4M status=progress"
+        ;;
+    
+    bootrepair)
+        echo "=== Boot Repair ==="
+        echo "1. Boot from USB"
+        echo "2. Open terminal"
+        echo "3. Run: sudo grub-install /dev/sda"
+        echo "4. Run: sudo update-grub"
+        echo "5. Run: sudo os-prober"
+        echo ""
+        echo "UEFI repair: sudo grub-install --target=x86_64-efi --efi-directory=/boot/efi"
+        ;;
+    
+    firewall)
+        echo "=== Firewall ==="
+        if command -v gufw &>/dev/null; then
+            gufw &
+        else
+            echo "Status:"
+            sudo ufw status verbose
+            echo ""
+            echo "Quick actions:"
+            echo "  sudo ufw enable"
+            echo "  sudo ufw allow 22/tcp    (SSH)"
+            echo "  sudo ufw allow 80/tcp    (HTTP)"
+            echo "  sudo ufw allow 443/tcp   (HTTPS)"
+            echo "  sudo ufw deny 23/tcp     (Telnet)"
+        fi
+        ;;
+    
+    monitor)
+        echo "=== Multi-Monitor ==="
+        if command -v xrandr &>/dev/null; then
+            xrandr --query | grep " connected"
+            echo ""
+            echo "Commands:"
+            echo "  xrandr --output HDMI-1 --auto           (enable)"
+            echo "  xrandr --output HDMI-1 --same-as eDP-1  (mirror)"
+            echo "  xrandr --output HDMI-1 --right-of eDP-1 (extend)"
+        fi
+        ;;
+    
+    power)
+        echo "=== Power Management ==="
+        echo "Profiles:"
+        if command -v powerprofilesctl &>/dev/null; then
+            powerprofilesctl list 2>/dev/null
+            echo ""
+            echo "Set: powerprofilesctl set performance"
+        fi
+        echo ""
+        echo "Battery:"
+        cat /sys/class/power_supply/BAT*/capacity 2>/dev/null && echo "%"
+        echo ""
+        echo "CPU governor:"
+        cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
+        ;;
+    
+    *)
+        echo "Unknown command. Use: lastxos-tools help"
+        ;;
+esac
