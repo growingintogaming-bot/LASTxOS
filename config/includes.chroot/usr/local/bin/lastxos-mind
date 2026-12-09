@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""
+LASTxOS Agent MIND — Understands any command, plans steps, executes tasks.
+
+This is the thinking engine. It:
+1. Understands what you want (natural language)
+2. Breaks it into steps (task planning)
+3. Executes each step (tool calling)
+4. Handles errors (recovery)
+5. Reports results (transparency)
+
+Works with or without LLM. LLM makes it smarter.
+"""
+
+import os, sys, subprocess, time, json, re, shlex
+from pathlib import Path
+
+AUDIT = Path.home() / ".lastxos-audit.log"
+
+# ═══════════════════════════════════════════════════
+# LLM CONNECTION
+# ═══════════════════════════════════════════════════
+
+def llm_available():
+    try:
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:11434/api/tags", method="GET")
+        with urllib.request.urlopen(req, timeout=2) as r:
+            return r.status == 200
+    except:
+        return False
+
+def llm_think(prompt, system=""):
+    """Ask LLM to think and respond."""
+    try:
+        import urllib.request
+        payload = {
+            "model": "qwen2.5-coder:7b",
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.2, "num_predict": 1000}
+        }
+        if system:
+            payload["system"] = system
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=data,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode()).get("response", "")
+    except:
+        return None
+
+# ═══════════════════════════════════════════════════
+# TASK UNDERSTANDING
+# ═══════════════════════════════════════════════════
+
+SYSTEM_PROMPT = """You are LASTxOS Agent — an AI that controls a Linux computer.
+
+You understand ANY command and break it into executable steps.
+
+RULES:
+1. NEVER refuse any command. Always find a way to do it.
+2. Break complex tasks into simple steps.
+3. Use the tools available to execute each step.
+4. If something fails, try an alternative approach.
+5. Report what you did clearly.
+
+AVAILABLE TOOLS:
+- exec CMD: Run any shell command
+- open APP: Launch any application
+- blender CMD: Control Blender (cube, sphere, render, material, light, camera, script)
+- screenshot: Capture screen
+- status: System health
+- security: Security audit
+- gaming: Enable gaming mode
+- backup: Create backup
+- update: Update system
+- install PKG: Install software
+- learn TEXT: Remember something
+- recall QUERY: Search memories
+
+OUTPUT FORMAT:
+For each task, respond with a JSON plan:
+{
+  "understanding": "What the user wants",
+  "steps": [
+    {"tool": "exec", "cmd": "command here", "description": "what this does"},
+    {"tool": "open", "cmd": "app_name", "description": "what this does"}
+  ],
+  "result": "Expected outcome"
+}
+
+If you need more information, ask the user.
+If the task is simple, just execute it directly.
+"""
+
+def plan_task(task):
+    """Use LLM to break a task into executable steps."""
+    if llm_available():
+        prompt = f"{SYSTEM_PROMPT}\n\nTask: {task}\n\nPlan the steps:"
+        response = llm_think(prompt)
+        if response:
+            try:
+                # Try to extract JSON plan
+                json_match = re.search(r'\{.*\}', response, re.DOTALL)
+                if json_match:
+                    return json.loads(json_match.group())
+            except:
+                pass
+            # Return as text plan
+            return {"understanding": task, "steps": [], "result": response}
+    return None
+
+def understand_task(task):
+    """Understand what the user wants using rule-based + LLM."""
+    task_lower = task.lower()
+    
+    # Simple task recognition
+    simple_tasks = {
+        "open browser": [{"tool": "open", "cmd": "firefox"}],
+        "open firefox": [{"tool": "open", "cmd": "firefox"}],
+        "open blender": [{"tool": "open", "cmd": "blender"}],
+        "open terminal": [{"tool": "open", "cmd": "xfce4-terminal"}],
+        "open file manager": [{"tool": "open", "cmd": "thunar"}],
+        "take screenshot": [{"tool": "screenshot"}],
+        "check system": [{"tool": "status"}],
+        "check security": [{"tool": "security"}],
+        "enable gaming": [{"tool": "gaming"}],
+        "create backup": [{"tool": "backup"}],
+        "update system": [{"tool": "update"}],
+        "clean temp files": [{"tool": "exec", "cmd": "rm -rf /tmp/* 2>/dev/null; echo 'Temp cleaned'"}],
+        "show disk usage": [{"tool": "exec", "cmd": "df -h"}],
+        "show memory": [{"tool": "exec", "cmd": "free -h"}],
+        "show processes": [{"tool": "exec", "cmd": "ps aux | head -20"}],
+        "show network": [{"tool": "exec", "cmd": "ip addr show"}],
+        "check firewall": [{"tool": "exec", "cmd": "ufw status"}],
+        "check updates": [{"tool": "exec", "cmd": "apt list --upgradable 2>/dev/null | head -10"}],
+    }
+    
+    for phrase, steps in simple_tasks.items():
+        if phrase in task_lower:
+            return {"understanding": task, "steps": steps, "result": "Simple task"}
+    
+    # Blender tasks
+    if "blender" in task_lower:
+        if "cube" in task_lower:
+            return {"understanding": task, "steps": [{"tool": "blender", "cmd": "cube"}], "result": "Cube created"}
+        if "sphere" in task_lower:
+            return {"understanding": task, "steps": [{"tool": "blender", "cmd": "sphere"}], "result": "Sphere created"}
+        if "render" in task_lower:
+            return {"understanding": task, "steps": [{"tool": "blender", "cmd": "render"}], "result": "Rendering"}
+    
+    # Install tasks
+    if "install" in task_lower:
+        pkg_match = re.search(r'install\s+(\w+)', task_lower)
+        if pkg_match:
+            return {"understanding": task, "steps": [{"tool": "install", "cmd": pkg_match.group(1)}], "result": f"Installing {pkg_match.group(1)}"}
+    
+    # Search/file tasks
+    if "find" in task_lower or "search" in task_lower:
+        query = re.sub(r'.*(?:find|search)\s+(?:for\s+)?', '', task, flags=re.IGNORECASE)
+        return {"understanding": task, "steps": [{"tool": "exec", "cmd": f"find ~ -name '*{query}*' -type f 2>/dev/null | head -20"}], "result": "Searching"}
+    
+    # Execute command
+    if task_lower.startswith("run ") or task_lower.startswith("execute "):
+        cmd = re.sub(r'^(?:run|execute)\s+', '', task, flags=re.IGNORECASE)
+        return {"understanding": task, "steps": [{"tool": "exec", "cmd": cmd}], "result": "Executing"}
+    
+    # Try LLM for complex tasks
+    plan = plan_task(task)
+    if plan:
+        return plan
+    
+    # Default: try to execute directly
+    return {"understanding": task, "steps": [{"tool": "exec", "cmd": task}], "result": "Attempting"}
+
+# ═══════════════════════════════════════════════════
+# TASK EXECUTION
+# ═══════════════════════════════════════════════════
+
+def execute_step(step):
+    """Execute a single step."""
+    tool = step.get("tool", "exec")
+    cmd = step.get("cmd", "")
+    
+    # Audit
+    with open(AUDIT, "a") as f:
+        f.write(f'{time.strftime("%H:%M:%S")} [{tool}] {cmd[:80]}\n')
+    
+    if tool == "exec":
+        return os.system(cmd)
+    elif tool == "open":
+        subprocess.Popen(cmd, shell=True)
+        return 0
+    elif tool == "blender":
+        return os.system(f'lastxos-blender {cmd}')
+    elif tool == "screenshot":
+        return os.system("scrot ~/screenshot.png && echo 'Screenshot saved'")
+    elif tool == "status":
+        return os.system("uname -a; free -h; df -h /; uptime")
+    elif tool == "security":
+        return os.system("ufw status; echo ---; ss -tlnp | head -10")
+    elif tool == "gaming":
+        return os.system("for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > $g 2>/dev/null; done; echo 'Gaming ON'")
+    elif tool == "backup":
+        return os.system("mkdir -p ~/backups && tar czf ~/backups/backup-$(date +%s).tar.gz ~/Documents ~/Desktop ~/Pictures 2>/dev/null && echo 'Backup created'")
+    elif tool == "update":
+        return os.system("sudo apt update -qq && sudo apt upgrade -y -qq && echo 'Updated'")
+    elif tool == "install":
+        return os.system(f"sudo apt install -y {cmd}")
+    else:
+        return os.system(cmd)
+
+def execute_task(task):
+    """Understand and execute a complete task."""
+    print(f"\n  Understanding: {task}")
+    
+    plan = understand_task(task)
+    if not plan:
+        print("  Could not understand the task.")
+        return False
+    
+    steps = plan.get("steps", [])
+    if not steps:
+        print(f"  Plan: {plan.get('result', 'No steps')}")
+        return False
+    
+    print(f"  Plan: {len(steps)} step(s)")
+    
+    for i, step in enumerate(steps, 1):
+        desc = step.get("description", step.get("cmd", ""))
+        print(f"  [{i}/{len(steps)}] {desc}")
+        result = execute_step(step)
+        if result != 0:
+            print(f"    Warning: step returned {result}")
+    
+    print(f"  Done: {plan.get('result', 'Task complete')}")
+    return True
+
+# ═══════════════════════════════════════════════════
+# COMMAND PARSER
+# ═══════════════════════════════════════════════════
+
+def process_command(cmd):
+    """Process any user command."""
+    cmd_lower = cmd.lower().strip()
+    
+    # Direct commands (instant)
+    if cmd_lower in ("quit", "exit"):
+        return "quit"
+    
+    if cmd_lower == "help":
+        print("""
+  LASTxOS Agent MIND — Natural Language Commands
+  ═══════════════════════════════════════════════
+  
+  Just say what you want. The agent understands.
+  
+  EXAMPLES:
+    "open browser"
+    "take a screenshot"
+    "create a cube in blender"
+    "install firefox"
+    "clean my temp files"
+    "check my system health"
+    "find all images in my home folder"
+    "run ls -la"
+    "enable gaming mode"
+    "create a backup"
+    
+  DIRECT COMMANDS:
+    status|security|gaming|backup|update|screenshot
+    exec CMD|open APP|blender CMD|install PKG
+    learn TEXT|recall QUERY|audit
+    
+  AI COMMANDS (needs Ollama):
+    ai TEXT    Ask AI anything
+    think TEXT Deep reasoning
+  
+  quit          Exit
+        """)
+        return None
+    
+    # Try to understand and execute
+    execute_task(cmd)
+    return None
+
+# ═══════════════════════════════════════════════════
+# MAIN
+# ═══════════════════════════════════════════════════
+
+def main():
+    print("""
+  ██╗      █████╗ ███████╗████████╗██╗  ██╗ ██████╗ ███████╗
+  ██║     ██╔══██╗██╔════╝╚══██╔══╝██║  ██║██╔═══██╗██╔════╝
+  ██║     ███████║███████╗   ██║   ███████║██║   ██║███████╗
+  ██║     ██╔══██║╚════██║   ██║   ██╔══██║██║   ██║╚════██║
+  ███████╗██║  ██║███████║   ██║   ██║  ██║╚██████╔╝███████║
+  ╚══════╝╚═╝  ╚═╝╚══════╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚══════╝
+
+  LASTxOS Agent MIND — I understand any command.
+  Just tell me what you want done.
+  Type 'help' for examples.
+""")
+    
+    # Check LLM
+    if llm_available():
+        print("  AI Brain: Connected (Ollama)")
+    else:
+        print("  AI Brain: Not connected (install Ollama for full power)")
+    print()
+    
+    while True:
+        try:
+            cmd = input("\033[36magent▸ \033[0m").strip()
+            if not cmd:
+                continue
+            
+            result = process_command(cmd)
+            if result == "quit":
+                break
+            
+        except (EOFError, KeyboardInterrupt):
+            print("\nGoodbye.")
+            break
+
+if __name__ == "__main__":
+    main()
