@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""LASTxOS Blender Agent CLI"""
+import sys
+sys.path.insert(0, "/usr/local/share/lastxos/blender")
+import importlib.util
+spec = importlib.util.spec_from_file_location("blender_agent",
+    "/usr/local/share/lastxos/blender/blender-agent.py")
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS Blender Agent")
+    ap.add_argument("action", nargs="?", default="help")
+    ap.add_argument("--type", default="cube")
+    ap.add_argument("--color", default="#FF0000")
+    ap.add_argument("--output", default="render.png")
+    ap.add_argument("--script", default="")
+    ap.add_argument("--resolution", default="1920x1080")
+    ap.add_argument("--start", type=int, default=1)
+    ap.add_argument("--end", type=int, default=30)
+    args = ap.parse_args()
+    
+    if args.action == "open":
+        module.blender_gui()
+    elif args.action == "render":
+        module.render_image(args.output, args.resolution)
+    elif args.action in ("cube","sphere","cylinder","cone","plane","torus","suzanne"):
+        module.create_object(args.action)
+    elif args.action == "material":
+        module.apply_material(args.color)
+    elif args.action == "light":
+        module.add_light(args.type)
+    elif args.action == "camera":
+        module.add_camera()
+    elif args.action == "animation":
+        module.render_animation(start=args.start, end=args.end)
+    elif args.action == "save":
+        module.save_file(args.output)
+    elif args.action == "script":
+        module.run_script(args.script)
+    elif args.action == "help":
+        module.blender_help()
+    else:
+        print(f"Unknown action: {args.action}")
+        module.blender_help()
