@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""
+LASTxOS Blender Engine — Pure Python CGI Production.
+
+Every layer built from code:
+  1. BLOCKOUT   — Basic shapes and scene structure
+  2. MODEL      — Detailed geometry
+  3. COLOR      — Base color palette
+  4. TEXTURE    — Surface detail (procedural)
+  5. MATERIALS  — PBR properties
+  6. BLOOM      — Post-processing glow
+  7. LIGHT      — Cinematic lighting
+  8. AIR        — Atmosphere and fog
+
+No GUI. No clicking. Pure code.
+"""
+
+import os, sys, json, time
+from pathlib import Path
+
+OUTPUT_DIR = Path.home() / "cgi-output"
+OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def run_blender(script, blend_file=None):
+    """Execute Blender Python code and return result."""
+    if blend_file:
+        cmd = f'blender --background "{blend_file}" --python-expr "{script}" 2>&1'
+    else:
+        cmd = f'blender --background --python-expr "{script}" 2>&1'
+    return os.system(cmd)
+
+
+def run_blender_capture(script, blend_file=None):
+    """Execute and capture output."""
+    if blend_file:
+        cmd = f'blender --background "{blend_file}" --python-expr "{script}"'
+    else:
+        cmd = f'blender --background --python-expr "{script}"'
+    r = os.popen(cmd).read()
+    return r
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 1: BLOCKOUT — Scene Structure
+# ═══════════════════════════════════════════════════
+
+BLOCKOUT = """
+import bpy
+
+# Clear scene
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete()
+
+# Scene setup
+scene = bpy.context.scene
+scene.render.engine = 'BLENDER_EEVEE_NEXT'
+scene.render.resolution_x = 1920
+scene.render.resolution_y = 1080
+scene.render.fps = 24
+scene.frame_start = 1
+scene.frame_end = 250
+
+# World background
+world = scene.world
+if not world:
+    world = bpy.data.worlds.new("World")
+    scene.world = world
+world.use_nodes = True
+bg = world.node_tree.nodes.get("Background")
+if bg:
+    bg.inputs[0].default_value = (0.05, 0.05, 0.1, 1.0)
+    bg.inputs[1].default_value = 1.0
+
+# Ground plane
+bpy.ops.mesh.primitive_plane_add(size=50, location=(0,0,0))
+ground = bpy.context.selected_objects[0]
+ground.name = "Ground"
+
+# Backdrop wall
+bpy.ops.mesh.primitive_plane_add(size=50, location=(0,15,10), rotation=(1.57,0,0))
+wall = bpy.context.selected_objects[0]
+wall.name = "Backdrop"
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 2: MODEL — Geometry
+# ═══════════════════════════════════════════════════
+
+def model_hero(location=(0,0,1.5)):
+    """Main character/hero object."""
+    return f"""
+import bpy
+bpy.ops.mesh.primitive_uv_sphere_add(radius=1.5, segments=32, ring_count=16, location={location})
+hero = bpy.context.selected_objects[0]
+hero.name = "Hero"
+
+# Smooth shading
+bpy.ops.object.shade_smooth()
+
+# Add subdivision for detail
+mod = hero.modifiers.new("Subsurf", 'SUBSURF')
+mod.levels = 2
+mod.render_levels = 2
+
+# Position
+hero.location = {location}
+"""
+
+def model_platform(location=(0,0,0.5)):
+    """Platform/pedestal."""
+    return f"""
+import bpy
+bpy.ops.mesh.primitive_cylinder_add(radius=3, depth=1, location={location})
+plat = bpy.context.selected_objects[0]
+plat.name = "Platform"
+bpy.ops.object.shade_smooth()
+"""
+
+def model_props():
+    """Decorative objects."""
+    return """
+import bpy
+
+# Pillar left
+bpy.ops.mesh.primitive_cylinder_add(radius=0.3, depth=8, location=(-6,0,4))
+p1 = bpy.context.selected_objects[0]
+p1.name = "PillarLeft"
+
+# Pillar right
+bpy.ops.mesh.primitive_cylinder_add(radius=0.3, depth=8, location=(6,0,4))
+p2 = bpy.context.selected_objects[0]
+p2.name = "PillarRight"
+
+# Floating cube
+bpy.ops.mesh.primitive_cube_add(size=1, location=(0,3,5))
+cube = bpy.context.selected_objects[0]
+cube.name = "FloatingCube"
+cube.rotation_euler = (0.5, 0.5, 0.3)
+
+# Floating torus
+bpy.ops.mesh.primitive_torus_add(major_radius=2, minor_radius=0.2, location=(0,4,7))
+torus = bpy.context.selected_objects[0]
+torus.name = "FloatingTorus"
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 3: COLOR — Base Colors
+# ═══════════════════════════════════════════════════
+
+COLORS = """
+import bpy
+
+def set_color(obj_name, r, g, b):
+    obj = bpy.data.objects.get(obj_name)
+    if obj:
+        mat = bpy.data.materials.new(name=obj_name+"_mat")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs[0].default_value = (r, g, b, 1.0)
+        if obj.data.materials:
+            obj.data.materials[0] = mat
+        else:
+            obj.data.materials.append(mat)
+
+# Hero: vibrant teal
+set_color("Hero", 0.1, 0.6, 0.7)
+
+# Platform: dark gray
+set_color("Platform", 0.15, 0.15, 0.18)
+
+# Ground: dark blue-gray
+set_color("Ground", 0.08, 0.1, 0.15)
+
+# Backdrop: dark navy
+set_color("Backdrop", 0.05, 0.05, 0.12)
+
+# Pillars: metallic gray
+set_color("PillarLeft", 0.3, 0.32, 0.35)
+set_color("PillarRight", 0.3, 0.32, 0.35)
+
+# Floating cube: warm orange
+set_color("FloatingCube", 1.0, 0.5, 0.1)
+
+# Floating torus: electric purple
+set_color("FloatingTorus", 0.6, 0.1, 0.8)
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 4: TEXTURE — Surface Detail
+# ═══════════════════════════════════════════════════
+
+TEXTURES = """
+import bpy
+
+def add_texture(obj_name, tex_type="noise"):
+    obj = bpy.data.objects.get(obj_name)
+    if obj and obj.data.materials:
+        mat = obj.data.materials[0]
+        nt = mat.node_tree
+        bsdf = nt.nodes.get("Principled BSDF")
+        if bsdf:
+            # Add texture node
+            if tex_type == "noise":
+                tex = nt.nodes.new("ShaderNodeTexNoise")
+                tex.inputs["Scale"].default_value = 50
+                tex.inputs["Detail"].default_value = 6
+            elif tex_type == "marble":
+                tex = nt.nodes.new("ShaderNodeTexMarble")
+                tex.inputs["Scale"].default_value = 3
+            elif tex_type == "brick":
+                tex = nt.nodes.new("ShaderNodeTexBrick")
+                tex.inputs["Scale"].default_value = 8
+            elif tex_type == "magic":
+                tex = nt.nodes.new("ShaderNodeTexMagic")
+                tex.inputs["Scale"].default_value = 5
+            elif tex_type == "wave":
+                tex = nt.nodes.new("ShaderNodeTexWave")
+                tex.inputs["Scale"].default_value = 4
+            else:
+                tex = nt.nodes.new("ShaderNodeTexNoise")
+            
+            # Connect to bump for surface detail
+            bump = nt.nodes.new("ShaderNodeBump")
+            bump.inputs["Strength"].default_value = 0.3
+            nt.links.new(tex.outputs["Color"], bump.inputs["Height"])
+            nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
+            
+            # Mix texture with base color
+            mix = nt.nodes.new("ShaderNodeMix")
+            mix.data_type = 'RGBA'
+            nt.links.new(tex.outputs["Color"], mix.inputs["A"])
+            # Keep existing color
+            nt.links.new(mix.outputs["Result"], bsdf.inputs["Base Color"])
+
+# Apply textures
+add_texture("Hero", "magic")
+add_texture("Platform", "noise")
+add_texture("Ground", "noise")
+add_texture("PillarLeft", "marble")
+add_texture("PillarRight", "marble")
+add_texture("FloatingCube", "brick")
+add_texture("FloatingTorus", "wave")
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 5: MATERIALS — PBR Properties
+# ═══════════════════════════════════════════════════
+
+MATERIALS = """
+import bpy
+
+def set_material(obj_name, metallic=0.0, roughness=0.5, emission=None, emission_strength=0.0):
+    obj = bpy.data.objects.get(obj_name)
+    if obj and obj.data.materials:
+        mat = obj.data.materials[0]
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Metallic"].default_value = metallic
+            bsdf.inputs["Roughness"].default_value = roughness
+            if emission:
+                bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
+                bsdf.inputs["Emission Strength"].default_value = emission_strength
+
+# Hero: slightly glossy, subtle emission
+set_material("Hero", metallic=0.3, roughness=0.3, emission=(0.1, 0.4, 0.5), emission_strength=0.2)
+
+# Platform: matte stone
+set_material("Platform", metallic=0.0, roughness=0.8)
+
+# Ground: slightly reflective
+set_material("Ground", metallic=0.1, roughness=0.6)
+
+# Pillars: metallic
+set_material("PillarLeft", metallic=0.8, roughness=0.3)
+set_material("PillarRight", metallic=0.8, roughness=0.3)
+
+# Cube: glossy with glow
+set_material("FloatingCube", metallic=0.2, roughness=0.2, emission=(1.0, 0.4, 0.05), emission_strength=1.5)
+
+# Torus: glowing
+set_material("FloatingTorus", metallic=0.5, roughness=0.1, emission=(0.5, 0.1, 0.8), emission_strength=3.0)
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 6: BLOOM — Post-Processing Glow
+# ═══════════════════════════════════════════════════
+
+BLOOM = """
+import bpy
+
+scene = bpy.context.scene
+
+# Enable compositor
+scene.use_nodes = True
+tree = scene.node_tree
+tree.nodes.clear()
+
+# Render layers
+rl = tree.nodes.new("CompositorNodeRLayers")
+
+# Glare (bloom effect)
+glare = tree.nodes.new("CompositorNodeGlare")
+glare.glare_type = 'BLOOM'
+glare.quality = 'HIGH'
+glare.threshold = 0.8
+glare.size = 8
+
+# Lens distortion (subtle)
+lens = tree.nodes.new("CompositorNodeLensdist")
+lens.inputs["Distortion"].default_value = 0.01
+
+# Color balance (cinematic look)
+cb = tree.nodes.new("CompositorNodeColorBalance")
+cb.correction_method = 'LIFT_GAMMA_GAIN'
+cb.lift = (0.95, 0.95, 1.02)
+cb.gamma = (1.0, 1.0, 1.0)
+cb.gain = (1.05, 1.0, 0.95)
+
+# Vignette
+ellipse = tree.nodes.new("CompositorNodeEllipseMask")
+ellipse.width = 1.2
+ellipse.height = 1.2
+
+blur = tree.nodes.new("CompositorNodeBlur")
+blur.size_x = 200
+blur.size_y = 200
+
+mix = tree.nodes.new("CompositorNodeMixRGB")
+mix.blend_type = 'MULTIPLY'
+mix.inputs["Fac"].default_value = 0.4
+
+# Composite
+comp = tree.nodes.new("CompositorNodeComposite")
+
+# Connect
+tree.links.new(rl.outputs["Image"], glare.inputs["Image"])
+tree.links.new(glare.outputs["Image"], cb.inputs["Image"])
+tree.links.new(cb.outputs["Image"], mix.inputs[1])
+tree.links.new(ellipse.outputs["Mask"], blur.inputs["Image"])
+tree.links.new(blur.outputs["Image"], mix.inputs[2])
+tree.links.new(mix.outputs["Image"], comp.inputs["Image"])
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 7: LIGHT — Cinematic Lighting
+# ═══════════════════════════════════════════════════
+
+LIGHTING = """
+import bpy
+
+# Remove existing lights
+for obj in bpy.data.objects:
+    if obj.type == 'LIGHT':
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+def add_light(name, type, location, energy, color=(1,1,1), angle=1.0):
+    bpy.ops.object.light_add(type=type, location=location)
+    light = bpy.context.selected_objects[0]
+    light.name = name
+    light.data.energy = energy
+    light.data.color = color
+    if type == 'SUN':
+        light.data.angle = angle
+    return light
+
+# KEY LIGHT (warm, strong)
+key = add_light("KeyLight", 'AREA', (5, -5, 8), 800, (1.0, 0.95, 0.85))
+key.data.size = 5
+key.rotation_euler = (0.9, 0, 0.785)
+
+# FILL LIGHT (cool, soft)
+fill = add_light("FillLight", 'AREA', (-5, -3, 5), 300, (0.7, 0.8, 1.0))
+fill.data.size = 8
+fill.rotation_euler = (1.0, 0, -0.785)
+
+# RIM LIGHT (edge definition)
+rim = add_light("RimLight", 'SPOT', (0, 8, 6), 500, (0.5, 0.7, 1.0))
+rim.data.spot_size = 0.8
+rim.rotation_euler = (1.2, 0, 3.14)
+
+# FLOOR LIGHT (under-glow)
+floor = add_light("FloorLight", 'POINT', (0, 0, 0.2), 50, (0.3, 0.6, 0.8))
+
+# AMBIENT (environment fill)
+ambient = add_light("Ambient", 'SUN', (0, 0, 10), 50, (0.8, 0.85, 1.0))
+ambient.data.angle = 3.14
+
+# CAMERA
+bpy.ops.object.camera_add(location=(12, -12, 8), rotation=(1.1, 0, 0.785))
+cam = bpy.context.selected_objects[0]
+cam.name = "MainCamera"
+cam.data.lens = 35
+cam.data.dof.use_dof = True
+cam.data.dof.focus_object = bpy.data.objects.get("Hero")
+cam.data.dof.aperture_fstop = 2.8
+bpy.context.scene.camera = cam
+"""
+
+
+# ═══════════════════════════════════════════════════
+# LAYER 8: AIR — Atmosphere & Fog
+# ═══════════════════════════════════════════════════
+
+ATMOSPHERE = """
+import bpy
+
+scene = bpy.context.scene
+
+# World volume (fog/atmosphere)
+world = scene.world
+world.use_nodes = True
+nt = world.node_tree
+
+# Clear and rebuild world nodes
+nt.nodes.clear()
+
+# Background
+bg = nt.nodes.new("ShaderNodeBackground")
+bg.inputs["Color"].default_value = (0.02, 0.02, 0.05, 1.0)
+bg.inputs["Strength"].default_value = 0.5
+
+# Sky texture for atmosphere
+sky = nt.nodes.new("ShaderNodeTexSky")
+sky.sky_type = 'NISHITA'
+sky.sun_elevation = 0.3
+sky.sun_rotation = 2.0
+sky.dust_density = 2.0
+
+# Mix sky with background
+mix = nt.nodes.new("ShaderNodeMixShader")
+nt.links.new(sky.outputs["Color"], mix.inputs[1])
+nt.links.new(bg.outputs["Background"], mix.inputs[2])
+
+# Output
+out = nt.nodes.new("ShaderNodeOutputWorld")
+nt.links.new(mix.outputs["Shader"], out.inputs["Surface"])
+
+# Add fog cube (visible atmosphere)
+bpy.ops.mesh.primitive_cube_add(size=30, location=(0,0,10))
+fog = bpy.context.selected_objects[0]
+fog.name = "AtmosphereFog"
+fog.hide_render = False
+
+# Fog material
+fog_mat = bpy.data.materials.new(name="FogMaterial")
+fog_mat.use_nodes = True
+fog_mat.node_tree.nodes.clear()
+
+# Volume scatter for fog
+vol = fog_mat.node_tree.nodes.new("ShaderNodeVolumeScatter")
+vol.inputs["Color"].default_value = (0.5, 0.6, 0.8, 1.0)
+vol.inputs["Density"].default_value = 0.01
+vol.inputs["Anisotropy"].default_value = 0.3
+
+# Output
+fog_out = fog_mat.node_tree.nodes.new("ShaderNodeOutputMaterial")
+fog_mat.node_tree.links.new(vol.outputs["Volume"], fog_out.inputs["Volume"])
+
+fog.data.materials.append(fog_mat)
+
+# Dust particles (floating particles)
+bpy.ops.mesh.primitive_ico_sphere_add(radius=0.02, subdivisions=1, location=(0,0,5))
+dust = bpy.context.selected_objects[0]
+dust.name = "DustParticle"
+
+# Particle system for floating dust
+ps_mod = dust.modifiers.new("Dust", 'PARTICLE_SYSTEM')
+psys = dust.particle_systems[0]
+pset = psys.settings
+pset.count = 100
+pset.frame_start = 1
+pset.frame_end = 1
+pset.lifetime = 500
+pset.emit_from = 'VOLUME'
+pset.physics_type = 'NEWTON'
+pset.normal_factor = 0.0
+pset.factor_random = 0.1
+pset.effector_weights.gravity = 0.01
+
+# Hide the emitter
+dust.hide_render = True
+"""
+
+
+# ═══════════════════════════════════════════════════
+# RENDER — Final Output
+# ═══════════════════════════════════════════════════
+
+RENDER = """
+import bpy
+
+scene = bpy.context.scene
+
+# Render settings
+scene.render.engine = 'BLENDER_EEVEE_NEXT'
+scene.render.resolution_x = 1920
+scene.render.resolution_y = 1080
+scene.render.fps = 24
+
+# Eevee settings for quality
+scene.eevee.taa_render_samples = 64
+scene.eevee.use_bloom = True
+scene.eevee.bloom_threshold = 0.8
+scene.eevee.bloom_intensity = 0.05
+scene.eevee.use_ssr = True
+scene.eevee.use_ssr_refraction = True
+scene.eevee.use_gtao = True
+scene.eevee.gtao_distance = 10
+scene.eevee.use_shadows = True
+scene.eevee.volumetric_end = 100
+
+# Color management (filmic)
+scene.view_settings.view_transform = 'Filmic'
+scene.view_settings.look = 'Medium High Contrast'
+
+# Render
+scene.render.filepath = '/home/user/cgi-output/final_render'
+bpy.ops.render.render(write_still=True)
+"""
+
+
+# ═══════════════════════════════════════════════════
+# BUILD SCENE
+# ═══════════════════════════════════════════════════
+
+def build_scene(output_name="scene"):
+    """Build complete scene layer by layer."""
+    output = OUTPUT_DIR / f"{output_name}.blend"
+    
+    print(f"\n  Building scene: {output_name}")
+    print(f"  {'='*50}")
+    
+    # Layer 1: Blockout
+    print(f"\n  [1/8] Blockout...")
+    run_blender(BLOCKOUT)
+    
+    # Save intermediate
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')")
+    
+    # Layer 2: Model
+    print(f"  [2/8] Modeling...")
+    run_blender(model_hero() + model_platform() + model_props(), str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 3: Color
+    print(f"  [3/8] Colors...")
+    run_blender(COLORS, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 4: Texture
+    print(f"  [4/8] Textures...")
+    run_blender(TEXTURES, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 5: Materials
+    print(f"  [5/8] Materials...")
+    run_blender(MATERIALS, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 6: Bloom
+    print(f"  [6/8] Bloom/post-processing...")
+    run_blender(BLOOM, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 7: Light
+    print(f"  [7/8] Cinematic lighting...")
+    run_blender(LIGHTING, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    # Layer 8: Atmosphere
+    print(f"  [8/8] Atmosphere & fog...")
+    run_blender(ATMOSPHERE, str(output))
+    run_blender(f"import bpy; bpy.ops.wm.save_as_mainfile(filepath='{output}')", str(output))
+    
+    print(f"\n  Scene complete: {output}")
+    return output
+
+
+def render_scene(blend_file, output_name="final_render"):
+    """Render the complete scene."""
+    print(f"\n  Rendering: {output_name}")
+    render_script = RENDER.replace("/home/user/cgi-output/final_render", 
+                                   str(OUTPUT_DIR / output_name))
+    run_blender(render_script, blend_file)
+    
+    render_path = OUTPUT_DIR / f"{output_name}.png"
+    if render_path.exists():
+        size = render_path.stat().st_size / 1024
+        print(f"  Render complete: {render_path} ({size:.0f} KB)")
+    else:
+        print(f"  Render output: {render_path}")
+    
+    return render_path
+
+
+def render_animation(blend_file, frames=250, output_name="animation"):
+    """Render full animation."""
+    print(f"\n  Rendering animation: {frames} frames")
+    render_dir = OUTPUT_DIR / output_name
+    render_dir.mkdir(exist_ok=True)
+    
+    script = RENDER.replace(
+        "scene.render.filepath = '/home/user/cgi-output/final_render'",
+        f"scene.render.filepath = '{render_dir}/frame_'"
+    ).replace(
+        "bpy.ops.render.render(write_still=True)",
+        "bpy.ops.render.render(animation=True)"
+    )
+    run_blender(script, blend_file)
+    
+    frame_count = len(list(render_dir.glob("frame_*.png")))
+    print(f"  Animation complete: {frame_count} frames in {render_dir}")
+    return render_dir
+
+
+# ═══════════════════════════════════════════════════
+# CLI
+# ═══════════════════════════════════════════════════
+
+def main():
+    print("""
+  LASTxOS Blender Engine — Pure Python CGI
+  ════════════════════════════════════════
+  
+  LAYERS:
+    1. Blockout    Scene structure
+    2. Model       3D geometry
+    3. Color       Base colors
+    4. Texture     Surface detail
+    5. Materials   PBR properties
+    6. Bloom       Post-processing glow
+    7. Light       Cinematic lighting
+    8. Air         Atmosphere & fog
+  
+  COMMANDS:
+    build NAME     Build complete scene
+    render FILE    Render scene
+    anim FILE      Render animation
+    help           This help
+  """)
+    
+    if len(sys.argv) > 1:
+        cmd = sys.argv[1]
+        if cmd == "build":
+            name = sys.argv[2] if len(sys.argv) > 2 else "scene"
+            build_scene(name)
+        elif cmd == "render":
+            f = sys.argv[2] if len(sys.argv) > 2 else "scene"
+            render_scene(OUTPUT_DIR / f"{f}.blend", f)
+        elif cmd == "anim":
+            f = sys.argv[2] if len(sys.argv) > 2 else "scene"
+            render_animation(OUTPUT_DIR / f"{f}.blend")
+        elif cmd == "help":
+            pass
+        else:
+            print(f"  Unknown command: {cmd}")
+    else:
+        print("  Usage: lastxos-blender-engine build|render|anim [name]")
+
+
+if __name__ == "__main__":
+    main()
