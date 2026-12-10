@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""
+LASTxOS CGI Film Studio — AI-powered film production.
+
+Pipeline:
+1. Write script → AI generates scene descriptions
+2. Create scenes → Generate 3D objects, environments, characters
+3. Animate → Keyframes, camera movements, effects
+4. Render → High-quality frames
+5. Edit → Assemble, transitions, effects
+6. Audio → Voiceover, music, sound effects
+7. Export → Final film
+
+Tools: Blender + FFmpeg + Audacity + Kdenlive
+"""
+
+import os, sys, subprocess, time, json
+from pathlib import Path
+
+BLENDER = "blender"
+FFMPEG = "ffmpeg"
+PROJECT_DIR = Path.home() / "cgi-films"
+PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+
+def log(msg):
+    print(f"  {msg}")
+
+def run(cmd):
+    print(f"  $ {cmd[:80]}")
+    return os.system(cmd)
+
+# ═══════════════════════════════════════════════════
+# SCENE GENERATION
+# ═══════════════════════════════════════════════════
+
+def create_scene(name="scene"):
+    """Create a new CGI scene with basic setup."""
+    scene_dir = PROJECT_DIR / name
+    scene_dir.mkdir(parents=True, exist_ok=True)
+    
+    # Create Blender scene setup
+    setup_script = f"""
+import bpy
+import math
+
+# Clear default scene
+bpy.ops.object.select_all(action='SELECT')
+bpy.ops.object.delete()
+
+# Add camera
+bpy.ops.object.camera_add(location=(10, -10, 8), rotation=(1.1, 0, 0.78))
+cam = bpy.context.selected_objects[0]
+bpy.context.scene.camera = cam
+
+# Add lights
+bpy.ops.object.light_add(type='SUN', location=(5, 5, 10))
+sun = bpy.context.selected_objects[0]
+sun.data.energy = 3
+
+bpy.ops.object.light_add(type='AREA', location=(-5, 0, 5))
+area = bpy.context.selected_objects[0]
+area.data.energy = 100
+
+# Set render settings
+scene = bpy.context.scene
+scene.render.engine = 'BLENDER_EEVEE_NEXT'
+scene.render.resolution_x = 1920
+scene.render.resolution_y = 1080
+scene.render.fps = 24
+
+# Save
+bpy.ops.wm.save_as_mainfile(filepath='{scene_dir}/scene.blend')
+"""
+    run(f'{BLENDER} --background --python-expr "{setup_script}" 2>/dev/null')
+    log(f"Scene created: {scene_dir}/scene.blend")
+    return scene_dir
+
+def add_character(scene_dir, name="character", location=(0,0,0)):
+    """Add a character to the scene."""
+    script = f"""
+import bpy
+bpy.ops.mesh.primitive_monkey_add(size=1, location={location})
+obj = bpy.context.selected_objects[0]
+obj.name = "{name}"
+bpy.ops.wm.save_as_mainfile(filepath='{scene_dir}/scene.blend')
+"""
+    run(f'{BLENDER} --background "{scene_dir}/scene.blend" --python-expr "{script}" 2>/dev/null')
+    log(f"Character added: {name}")
+
+def add_environment(scene_dir, env_type="city"):
+    """Add environment/landscape to scene."""
+    environments = {
+        "city": "bpy.ops.mesh.primitive_cube_add(size=5, location=(0,0,2.5))",
+        "mountain": "bpy.ops.mesh.primitive_cone_add(radius1=10, depth=8, location=(0,0,4))",
+        "ocean": "bpy.ops.mesh.primitive_plane_add(size=50, location=(0,0,0))",
+        "forest": "bpy.ops.mesh.primitive_cylinder_add(radius=0.5, depth=8, location=(3,3,4))",
+        "space": "bpy.ops.mesh.primitive_uv_sphere_add(radius=5, location=(0,0,0))",
+    }
+    if env_type in environments:
+        script = f"""
+import bpy
+{environments[env_type]}
+bpy.ops.wm.save_as_mainfile(filepath='{scene_dir}/scene.blend')
+"""
+        run(f'{BLENDER} --background "{scene_dir}/scene.blend" --python-expr "{script}" 2>/dev/null')
+        log(f"Environment added: {env_type}")
+
+# ═══════════════════════════════════════════════════
+# ANIMATION
+# ═══════════════════════════════════════════════════
+
+def animate_object(scene_dir, obj_name="character", frames=120):
+    """Create a simple animation."""
+    script = f"""
+import bpy
+obj = bpy.data.objects.get("{obj_name}")
+if obj:
+    scene = bpy.context.scene
+    scene.frame_start = 1
+    scene.frame_end = {frames}
+    
+    # Keyframe 1: start position
+    obj.location = (0, 0, 0)
+    obj.keyframe_insert(data_path="location", frame=1)
+    
+    # Keyframe 2: move
+    obj.location = (5, 0, 3)
+    obj.keyframe_insert(data_path="location", frame={frames//2})
+    
+    # Keyframe 3: end
+    obj.location = (10, 0, 0)
+    obj.keyframe_insert(data_path="location", frame={frames})
+    
+    # Add interpolation
+    if obj.animation_data and obj.animation_data.action:
+        for fc in obj.animation_data.action.fcurves:
+            for kp in fc.keyframe_points:
+                kp.interpolation = 'BEZIER'
+
+bpy.ops.wm.save_as_mainfile(filepath='{scene_dir}/scene.blend')
+"""
+    run(f'{BLENDER} --background "{scene_dir}/scene.blend" --python-expr "{script}" 2>/dev/null')
+    log(f"Animation created: {obj_name} ({frames} frames)")
+
+def animate_camera(scene_dir, frames=120):
+    """Animate camera movement."""
+    script = f"""
+import bpy
+cam = bpy.context.scene.camera
+if cam:
+    scene = bpy.context.scene
+    scene.frame_start = 1
+    scene.frame_end = {frames}
+    
+    # Keyframe 1
+    cam.location = (10, -10, 8)
+    cam.rotation_euler = (1.1, 0, 0.78)
+    cam.keyframe_insert(data_path="location", frame=1)
+    cam.keyframe_insert(data_path="rotation_euler", frame=1)
+    
+    # Keyframe 2
+    cam.location = (5, -5, 12)
+    cam.rotation_euler = (0.9, 0, 0.5)
+    cam.keyframe_insert(data_path="location", frame={frames//2})
+    cam.keyframe_insert(data_path="rotation_euler", frame={frames//2})
+    
+    # Keyframe 3
+    cam.location = (15, -15, 6)
+    cam.rotation_euler = (1.3, 0, 1.0)
+    cam.keyframe_insert(data_path="location", frame={frames})
+    cam.keyframe_insert(data_path="rotation_euler", frame={frames})
+
+bpy.ops.wm.save_as_mainfile(filepath='{scene_dir}/scene.blend')
+"""
+    run(f'{BLENDER} --background "{scene_dir}/scene.blend" --python-expr "{script}" 2>/dev/null')
+    log(f"Camera animation created ({frames} frames)")
+
+# ═══════════════════════════════════════════════════
+# RENDERING
+# ═══════════════════════════════════════════════════
+
+def render_scene(scene_dir, output="output", engine="BLENDER_EEVEE_NEXT"):
+    """Render the scene to frames."""
+    output_dir = scene_dir / output
+    output_dir.mkdir(exist_ok=True)
+    
+    run(f'{BLENDER} --background "{scene_dir}/scene.blend" '
+        f'--render-output "{output_dir}/frame_" '
+        f'--render-format PNG 2>/dev/null')
+    
+    frames = len(list(output_dir.glob("frame_*.png")))
+    log(f"Rendered {frames} frames to {output_dir}")
+    return output_dir
+
+def render_frame(scene_dir, frame=1, output="frame.png"):
+    """Render a single frame."""
+    run(f'{BLENDER} --background "{scene_dir}/scene.blend" '
+        f'--render-frame {frame} '
+        f'--render-output "{scene_dir}/{output}" '
+        f'--render-format PNG 2>/dev/null')
+    log(f"Frame {frame} rendered")
+
+# ═══════════════════════════════════════════════════
+# VIDEO PRODUCTION
+# ═══════════════════════════════════════════════════
+
+def make_video(frames_dir, output="film.mp4", fps=24):
+    """Assemble frames into a video."""
+    run(f'{FFMPEG} -y -framerate {fps} -i "{frames_dir}/frame_%04d.png" '
+        f'-c:v libx264 -pix_fmt yuv420p -crf 18 "{output}" 2>/dev/null')
+    log(f"Video created: {output}")
+
+def add_audio(video_file, audio_file, output="film_final.mp4"):
+    """Add audio to video."""
+    run(f'{FFMPEG} -y -i "{video_file}" -i "{audio_file}" '
+        f'-c:v copy -c:a aac -map 0:v:0 -map 1:a:0 "{output}" 2>/dev/null')
+    log(f"Audio added: {output}")
+
+def add_text_overlay(video_file, text="LASTxOS CGI Film", output="film_text.mp4"):
+    """Add text overlay to video."""
+    run(f'{FFMPEG} -y -i "{video_file}" '
+        f'-vf "drawtext=text=\'{text}\':fontcolor=white:fontsize=48:x=(w-text_w)/2:y=h-th-50" '
+        f'-c:v libx264 -crf 18 "{output}" 2>/dev/null')
+    log(f"Text added: {output}")
+
+def add_transition(video1, video2, output="combined.mp4"):
+    """Combine two videos with transition."""
+    run(f'{FFMPEG} -y -i "{video1}" -i "{video2}" '
+        f'-filter_complex "[0:v][1:v]xfade=transition=fade:duration=1[v]" '
+        f'-map "[v]" -c:v libx264 -crf 18 "{output}" 2>/dev/null')
+    log(f"Videos combined: {output}")
+
+# ═══════════════════════════════════════════════════
+# AUDIO
+# ═══════════════════════════════════════════════════
+
+def add_voiceover(text, output="voiceover.wav"):
+    """Create voiceover using espeak."""
+    run(f'espeak-ng -v en-us -s 150 -w "{output}" "{text}" 2>/dev/null')
+    log(f"Voiceover created: {output}")
+    return output
+
+def add_background_music(duration=30, output="music.wav"):
+    """Generate simple background audio."""
+    run(f'ffmpeg -y -f lavfi -i "sine=frequency=220:duration={duration}" '
+        f'-af "volume=0.3" "{output}" 2>/dev/null')
+    log(f"Background audio created: {output}")
+
+# ═══════════════════════════════════════════════════
+# AI-POWERED FILM MAKING
+# ═══════════════════════════════════════════════════
+
+def llm_generate(script_description):
+    """Use LLM to generate a film script."""
+    try:
+        import urllib.request
+        prompt = f"""Create a CGI film script with 3 scenes based on: {script_description}
+
+For each scene provide:
+- Scene description
+- Camera angle
+- Objects/characters
+- Animation description
+- Mood/lighting
+
+Format as JSON:
+{{"scenes": [{{"name": "...", "description": "...", "camera": "...", "objects": [...], "animation": "...", "mood": "..."}}]}}"""
+        
+        payload = {
+            "model": "qwen2.5-coder:7b",
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.7, "num_predict": 1500}
+        }
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(
+            "http://127.0.0.1:11434/api/generate",
+            data=data,
+            headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(req, timeout=60) as r:
+            response = json.loads(r.read().decode()).get("response", "")
+            try:
+                json_match = __import__('re').search(r'\{.*\}', response, __import__('re').DOTALL)
+                if json_match:
+                    return json.loads(json_match.group())
+            except:
+                pass
+            return {"scenes": [{"name": "Scene 1", "description": response[:200]}]}
+    except:
+        return None
+
+def make_film(title="My CGI Film", scenes=3, fps=24):
+    """Complete CGI film production pipeline."""
+    print(f"\n  Producing: {title}")
+    print(f"  Scenes: {scenes}, FPS: {fps}")
+    
+    film_dir = PROJECT_DIR / title.replace(" ", "_")
+    film_dir.mkdir(parents=True, exist_ok=True)
+    
+    all_frames = []
+    
+    for i in range(1, scenes + 1):
+        print(f"\n  === Scene {i}/{scenes} ===")
+        scene_dir = film_dir / f"scene_{i}"
+        scene_dir.mkdir(exist_ok=True)
+        
+        # Create scene
+        create_scene(f"scene_{i}")
+        
+        # Add content
+        if i == 1:
+            add_environment(scene_dir, "city")
+            add_character(scene_dir, "hero", (0, 0, 0))
+        elif i == 2:
+            add_environment(scene_dir, "mountain")
+            add_character(scene_dir, "hero", (0, 0, 3))
+        else:
+            add_environment(scene_dir, "space")
+            add_character(scene_dir, "hero", (0, 0, 0))
+        
+        # Animate
+        animate_object(scene_dir, "hero", 120)
+        animate_camera(scene_dir, 120)
+        
+        # Render
+        frames_dir = render_scene(scene_dir, f"frames_{i}")
+        all_frames.append(frames_dir)
+    
+    # Make video
+    print(f"\n  === Assembling Film ===")
+    
+    # Combine all frames
+    combined_dir = film_dir / "all_frames"
+    combined_dir.mkdir(exist_ok=True)
+    frame_num = 1
+    for frames_dir in all_frames:
+        for f in sorted(frames_dir.glob("frame_*.png")):
+            target = combined_dir / f"frame_{frame_num:04d}.png"
+            target.write_bytes(f.read_bytes())
+            frame_num += 1
+    
+    # Create video
+    output_video = film_dir / f"{title.replace(' ', '_')}.mp4"
+    make_video(combined_dir, output_video, fps)
+    
+    # Add voiceover
+    voice = add_voiceover(title, film_dir / "voiceover.wav")
+    
+    # Add audio
+    final_video = film_dir / f"{title.replace(' ', '_')}_final.mp4"
+    add_audio(output_video, voice, final_video)
+    
+    # Add text
+    add_text_overlay(final_video, title, film_dir / f"{title.replace(' ', '_')}_complete.mp4")
+    
+    print(f"\n  Film complete: {final_video}")
+    return final_video
+
+# ═══════════════════════════════════════════════════
+# CLI
+# ═══════════════════════════════════════════════════
+
+def cgi_help():
+    print("""
+  LASTxOS CGI Film Studio
+  ═══════════════════════
+  
+  FILM COMMANDS:
+    make TITLE SCENES    Create complete CGI film
+    scene NAME           Create new scene
+    character NAME       Add character
+    environment TYPE     Add environment (city/mountain/ocean/forest/space)
+    
+  ANIMATION:
+    animate OBJ FRAMES   Animate object
+    camera FRAMES        Animate camera
+    
+  RENDERING:
+    render               Render scene to frames
+    render-frame N       Render single frame
+    
+  VIDEO:
+    video                Create video from frames
+    audio VIDEO AUDIO    Add audio to video
+    text VIDEO TEXT      Add text overlay
+    combine V1 V2        Combine videos
+    
+  AUDIO:
+    voice TEXT           Create voiceover
+    music DURATION       Create background audio
+    
+  AI COMMANDS (needs Ollama):
+    script DESCRIPTION   Generate film script
+    
+  EXAMPLES:
+    make "Space Adventure" 3
+    scene "forest scene"
+    character hero
+    environment mountain
+    animate hero 120
+    render
+    video
+    voice "Welcome to my film"
+    help
+    """)
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="LASTxOS CGI Film Studio")
+    ap.add_argument("action", nargs="?", default="help")
+    ap.add_argument("--title", default="My Film")
+    ap.add_argument("--scenes", type=int, default=3)
+    ap.add_argument("--fps", type=int, default=24)
+    ap.add_argument("--name", default="scene")
+    ap.add_argument("--type", default="city")
+    ap.add_argument("--text", default="")
+    ap.add_argument("--output", default="output.mp4")
+    ap.add_argument("--frame", type=int, default=1)
+    ap.add_argument("--duration", type=int, default=30)
+    args = ap.parse_args()
+    
+    if args.action == "make":
+        make_film(args.title, args.scenes, args.fps)
+    elif args.action == "scene":
+        create_scene(args.name)
+    elif args.action == "character":
+        add_character(PROJECT_DIR, args.name)
+    elif args.action == "environment":
+        add_environment(PROJECT_DIR, args.type)
+    elif args.action == "animate":
+        animate_object(PROJECT_DIR, args.name, 120)
+    elif args.action == "camera":
+        animate_camera(PROJECT_DIR, 120)
+    elif args.action == "render":
+        render_scene(PROJECT_DIR, "frames")
+    elif args.action == "render-frame":
+        render_frame(PROJECT_DIR, args.frame)
+    elif args.action == "video":
+        make_video(PROJECT_DIR / "frames", args.output, args.fps)
+    elif args.action == "voice":
+        add_voiceover(args.text or "Hello", args.output)
+    elif args.action == "music":
+        add_background_music(args.duration, args.output)
+    elif args.action == "help":
+        cgi_help()
+    else:
+        print(f"Unknown: {args.action}")
+        cgi_help()
